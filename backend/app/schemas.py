@@ -1,0 +1,55 @@
+from typing import List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class Declaration(BaseModel):
+    driver_had_valid_licence: bool = True
+    alcohol_involved: bool = False
+    commercial_use: bool = False
+    cause: str = "collision"
+
+
+class EstimateLineIn(BaseModel):
+    item: str = ""
+    part_type: str = "metal"
+    amount_inr: int = 0
+
+
+class ClaimCreate(BaseModel):
+    claim_id: Optional[str] = None
+    policy_no: str
+    claim_type: str
+    incident_date: str
+    reported_at: Optional[str] = None
+    garage_id: Optional[str] = None
+    description: str = ""
+    declarations: Declaration = Field(default_factory=Declaration)
+    documents_submitted: List[str] = Field(default_factory=list)
+    estimate: List[EstimateLineIn] = Field(default_factory=list)
+
+
+class EstimateReplace(BaseModel):
+    lines: List[EstimateLineIn] = Field(default_factory=list)
+    actor: str = "ops"
+
+
+class NoteCreate(BaseModel):
+    body: str
+    actor: str = "ops"
+    is_internal: bool = False
+
+
+class StatusChange(BaseModel):
+    status: str
+    reason: Optional[str] = None
+    actor: str = "ops"
+
+
+class ActorOnly(BaseModel):
+    actor: str = "ops"
+    reason: Optional[str] = None
+
+
+class SlaRequest(BaseModel):
+    now: str
