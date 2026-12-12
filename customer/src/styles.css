@@ -172,3 +172,14 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #99f6e4; border-c
 .timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .timeline li { display: flex; gap: 10px; }
 .timeline .dotline { width: 9px; height: 9px; border-radius: 50%; background: var(--brand); margin-top: 4px; flex: none; }
+.ncb-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ncb-option {
+  background: #fff;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ncb-amount { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }

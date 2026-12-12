@@ -735,13 +735,7 @@ function Tracker({ claimId, onNew }) {
       </div>
 
       {claim.status === "CUSTOMER_CONFIRMATION_PENDING" && (
-        <div className="card warnbox">
-          <strong>Your no-claim bonus</strong>
-          <p className="tiny">
-            Claiming may cost you your {claim.ncb_percent}% discount at renewal. You can withdraw and keep it.
-          </p>
-          <button className="btn ghost small" onClick={withdraw}>Withdraw and keep my bonus</button>
-        </div>
+        <NcbDecision claim={claim} onChanged={() => load(true)} />
       )}
 
       {!closed && claim.status !== "CUSTOMER_CONFIRMATION_PENDING" && (
@@ -760,5 +754,93 @@ function Tracker({ claimId, onNew }) {
 
       <button className="btn primary" onClick={onNew}>File another claim</button>
     </main>
+  );
+}
+
+function NcbDecision({ claim, onChanged }) {
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const payout = claim.estimated_payable_inr;
+  const ncbValue = Math.round(
+    ((claim.ncb_percent || 0) / 100) * (claim.base_od_premium_inr || 0)
+  );
+  const claimNowBetter = payout !== null && ncbValue > 0 && payout >= ncbValue;
+  const diff = payout !== null && ncbValue > 0 ? Math.abs(payout - ncbValue) : null;
+
+  async function act(kind) {
+    setBusy(kind);
+    setErr("");
+    try {
+      if (kind === "withdraw") {
+        if (!confirm("Withdraw this claim? Your no-claim bonus is preserved. This cannot be undone.")) {
+          setBusy("");
+          return;
+        }
+        await api("/api/claims/" + claim.claim_id + "/withdraw", {
+          method: "POST",
+          body: JSON.stringify({
+            actor: "customer",
+            reason: "declined after NCB advisory: keeping the bonus",
+          }),
+        });
+      } else {
+        await api("/api/claims/" + claim.claim_id + "/notes", {
+          method: "POST",
+          body: JSON.stringify({
+            body:
+              "Customer reviewed the NCB advisory and chose to continue with the claim (payout ~" +
+              money(payout) +
+              " vs bonus " +
+              money(ncbValue) +
+              ").",
+            actor: "customer",
+          }),
+        });
+      }
+      await onChanged();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <div className="card warnbox">
+      <strong>Claim now, or keep your no-claim bonus?</strong>
+      <p className="tiny">
+        Your {claim.ncb_percent}% bonus is worth {money(ncbValue)} off next year's premium. Claiming this
+        sets it to zero.
+      </p>
+      <div className="ncb-options">
+        <div className="ncb-option">
+          <div className="tiny muted">Claim now</div>
+          <div className="ncb-amount">{money(payout)}</div>
+          <div className="tiny muted">lose the {claim.ncb_percent}% bonus</div>
+        </div>
+        <div className="ncb-option">
+          <div className="tiny muted">Keep the bonus</div>
+          <div className="ncb-amount">{money(0)}</div>
+          <div className="tiny muted">bonus {money(ncbValue)} next year</div>
+        </div>
+      </div>
+      {diff !== null && (
+        <p className="tiny">
+          <strong>
+            {claimNowBetter ? "Claiming is better" : "Keeping the bonus is better"} by {money(diff)}.
+          </strong>{" "}
+          The choice is yours either way.
+        </p>
+      )}
+      {err && <div className="alert error">{err}</div>}
+      <div className="row gap">
+        <button className="btn primary small" disabled={busy !== ""} onClick={() => act("continue")}>
+          {busy === "continue" ? "Recording…" : "Continue with claim"}
+        </button>
+        <button className="btn ghost small" disabled={busy !== ""} onClick={() => act("withdraw")}>
+          {busy === "withdraw" ? "Withdrawing…" : "Withdraw and keep my bonus"}
+        </button>
+      </div>
+    </div>
   );
 }
