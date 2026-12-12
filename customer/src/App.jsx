@@ -171,6 +171,7 @@ function Filing({ onFiled, onOpenTracked }) {
     FIR: false,
     BOTH_KEYS: false,
   });
+  const [files, setFiles] = useState({});
   const [skipEstimate, setSkipEstimate] = useState(false);
   const [lines, setLines] = useState([]);
   const [preview, setPreview] = useState(null);
@@ -247,7 +248,7 @@ function Filing({ onFiled, onOpenTracked }) {
     if (step === 1) return !!claimType;
     if (step === 2) return /^\d{4}-\d{2}-\d{2}$/.test(incidentDate) && description.trim().length >= 5;
     if (step === 3) return !!garageId;
-    if (step === 4) return true;
+    if (step === 4) return !docs.PHOTOS || !!files.PHOTOS;
     if (step === 5) return true;
     return true;
   }
@@ -257,6 +258,14 @@ function Filing({ onFiled, onOpenTracked }) {
     setSubmitErr("");
     try {
       const res = await api("/api/claims", { method: "POST", body: JSON.stringify(payload) });
+      for (const [code, f] of Object.entries(files)) {
+        if (!docs[code]) continue;
+        const fd = new FormData();
+        fd.append("doc_code", code);
+        fd.append("actor", "customer");
+        fd.append("file", f);
+        await api("/api/claims/" + res.claim_id + "/upload-document", { method: "POST", body: fd });
+      }
       onFiled(res.claim_id);
     } catch (e) {
       setSubmitErr(e.message);
@@ -383,23 +392,64 @@ function Filing({ onFiled, onOpenTracked }) {
       {step === 4 && (
         <section>
           <h1>Which documents do you have?</h1>
-          <p className="lede">Anything you don't have now can be sent later.</p>
+          <p className="lede">
+            Anything you don't have now can be sent later. Photos of the damage are required if you
+            have them — they're what the claims team looks at first.
+          </p>
           <div className="list">
             {ALL_DOCS.map((d) => (
               <div className="doc-row" key={d}>
-                <div>
+                <div className="doc-info">
                   <strong>{DOC_LABEL[d]}</strong>
-                  <div className="tiny muted">{docs[d] ? "Ready to attach" : "Send later"}</div>
+                  <div className="tiny muted">
+                    {!docs[d]
+                      ? "Send later"
+                      : files[d]
+                      ? files[d].name
+                      : d === "PHOTOS"
+                      ? "Choose a photo to continue, or send later"
+                      : "Attached as a file"}
+                  </div>
                 </div>
-                <button
-                  className={"toggle" + (docs[d] ? " on" : "")}
-                  onClick={() => setDocs({ ...docs, [d]: !docs[d] })}
-                >
-                  {docs[d] ? "I have it" : "Send later"}
-                </button>
+                <div className="row gap">
+                  {docs[d] && (
+                    <label className="btn ghost small upload-btn">
+                      {files[d] ? "Change" : "Choose file"}
+                      <input
+                        type="file"
+                        accept="image/*,.pdf"
+                        hidden
+                        onChange={(e) => {
+                          const f = e.target.files && e.target.files[0];
+                          if (f) setFiles({ ...files, [d]: f });
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                  )}
+                  <button
+                    className={"toggle" + (docs[d] ? " on" : "")}
+                    onClick={() => {
+                      const next = { ...docs, [d]: !docs[d] };
+                      setDocs(next);
+                      if (!next[d] && files[d]) {
+                        const rest = { ...files };
+                        delete rest[d];
+                        setFiles(rest);
+                      }
+                    }}
+                  >
+                    {docs[d] ? "I have it" : "Send later"}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
+          {docs.PHOTOS && !files.PHOTOS && (
+            <div className="alert info">
+              Add at least one photo of the damage, or switch photos to "send later".
+            </div>
+          )}
         </section>
       )}
 

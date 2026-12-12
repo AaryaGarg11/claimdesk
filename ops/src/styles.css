@@ -115,6 +115,18 @@ dd { margin: 0; }
 .chip { font-size: 11px; padding: 4px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; }
 .chip.ok { background: #dcfce7; color: #166534; }
 .chip.missing { background: #fee2e2; color: var(--red); font-weight: 600; }
+.doclist { display: flex; flex-direction: column; gap: 10px; }
+.doc-file { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; }
+.doc-meta { flex: 1; }
+.doc-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  display: block;
+  cursor: pointer;
+}
 .kvline { display: flex; justify-content: space-between; font-size: 12.5px; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .tbl th { text-align: left; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); padding: 6px 6px; }

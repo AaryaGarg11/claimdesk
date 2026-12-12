@@ -422,13 +422,33 @@ function Detail({ detail, onChanged }) {
           <h4>All submitted</h4>
           {detail.document_details && detail.document_details.length > 0 ? (
             <div className="doclist">
-              {detail.document_details.map((d, i) => (
-                <div key={i} className="tiny">
-                  <strong>{DOC_LABEL[d.doc_code] || d.doc_code}</strong>
-                  {d.file_name ? ` — ${d.file_name}` : ""}
-                  <span className="muted"> · {d.added_by} · {d.submitted_at}</span>
-                </div>
-              ))}
+              {detail.document_details.map((d, i) => {
+                const hasFile = !!d.file_name;
+                const fileUrl =
+                  API + "/api/claims/" + detail.claim_id + "/documents/" + d.doc_code + "/file";
+                const isImage = hasFile && /\.(png|jpe?g|gif|webp|bmp)$/i.test(d.file_name);
+                return (
+                  <div key={i} className="doc-file">
+                    {isImage && (
+                      <a href={fileUrl} target="_blank" rel="noreferrer">
+                        <img className="doc-thumb" src={fileUrl} alt={d.doc_code} />
+                      </a>
+                    )}
+                    <div className="doc-meta">
+                      <strong>{DOC_LABEL[d.doc_code] || d.doc_code}</strong>
+                      <div className="tiny muted">
+                        {hasFile ? d.file_name : "declared, no file attached"}
+                      </div>
+                      <div className="tiny muted">{d.added_by} · {d.submitted_at}</div>
+                    </div>
+                    {hasFile && (
+                      <a className="btn ghost small" href={fileUrl} target="_blank" rel="noreferrer">
+                        View
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <p className="small">None.</p>
