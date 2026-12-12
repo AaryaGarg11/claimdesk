@@ -48,6 +48,10 @@ REQUIRED_DOCS = {
 
 ALL_DOCS = ["RC", "DRIVING_LICENCE", "REPAIR_ESTIMATE", "PHOTOS", "FIR", "BOTH_KEYS"]
 
+# Part types the depreciation table understands. Anything else would silently
+# depreciate at 0%, so unknown part types are refused at the door.
+PART_TYPES = ("metal", "plastic", "rubber", "fibreglass", "glass", "paint", "labour", "total")
+
 DEDUCTIBLE_INR = 1000
 FAST_TRACK_MAX_INR = 25000
 HIGH_VALUE_INR = 100000

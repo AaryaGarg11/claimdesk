@@ -263,6 +263,11 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
     if bad_docs:
         raise HTTPException(status_code=400, detail="Unknown document code: %s" % ", ".join(bad_docs))
 
+    # Part types drive depreciation; an unknown one would silently pay more.
+    bad_parts = [l.part_type for l in body.estimate if l.part_type not in engine.PART_TYPES]
+    if bad_parts:
+        raise HTTPException(status_code=400, detail="Unknown part type: %s" % ", ".join(sorted(set(bad_parts))))
+
     # Dates must be real dates. A typo like 0000-banana must answer 400,
     # not crash the engine with a 500.
     for label, value in (("Incident date", body.incident_date), ("Reported date", reported)):
@@ -456,6 +461,16 @@ def my_claims(policy_no: str = "", reg_no: str = "", db: Session = Depends(get_d
     ]
 
 
+def _ensure_open(c):
+    """Closed claims are history. Estimates, documents and recalcs cannot
+    touch them — a settled claim must never resurrect through a side door."""
+    if c.status in ("SETTLED", "REJECTED", "AUTO_CLOSED", "WITHDRAWN"):
+        raise HTTPException(
+            status_code=400,
+            detail="This claim is %s and closed. Its estimate and documents can no longer change." % c.status.lower(),
+        )
+
+
 @app.post("/api/claims/{claim_id}/upload-document")
 async def upload_document(
     claim_id: str,
@@ -469,6 +484,7 @@ async def upload_document(
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
+    _ensure_open(c)
     code = doc_code.strip().upper()
     if code not in engine.ALL_DOCS:
         raise HTTPException(status_code=400, detail="Unknown document: %s" % doc_code)
@@ -608,10 +624,13 @@ def add_note(claim_id: str, body: NoteCreate, db: Session = Depends(get_db)):
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
+    text = (body.body or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Write something in the note first.")
     now = timeutil.fmt(timeutil.now_naive())
-    db.add(ClaimNote(claim_id=c.id, body=body.body, author=body.actor,
+    db.add(ClaimNote(claim_id=c.id, body=text, author=body.actor,
                      is_internal=1 if body.is_internal else 0, created_at=now))
-    services.audit(db, c.id, body.actor, "NOTE_ADDED", {"body": body.body}, now)
+    services.audit(db, c.id, body.actor, "NOTE_ADDED", {"body": text}, now)
     c.updated_at = now
     db.commit()
     return services.get_claim(db, c.claim_id)
@@ -622,6 +641,10 @@ def replace_estimate(claim_id: str, body: EstimateReplace, db: Session = Depends
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
+    _ensure_open(c)
+    for line in body.lines:
+        if line.part_type not in engine.PART_TYPES:
+            raise HTTPException(status_code=400, detail="Unknown part type: %s" % line.part_type)
     now = timeutil.fmt(timeutil.now_naive())
     db.query(EstimateLine).filter(EstimateLine.claim_id == c.id).delete()
     total = 0
@@ -643,6 +666,7 @@ def recalculate(claim_id: str, body: Optional[ActorOnly] = None, db: Session = D
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
+    _ensure_open(c)
     now = timeutil.fmt(timeutil.now_naive())
     _retriage(db, c, body.actor or "ops", now, "explicit recalculation")
     db.commit()
@@ -654,6 +678,7 @@ def add_document(claim_id: str, body: DocumentAdd, db: Session = Depends(get_db)
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
+    _ensure_open(c)
     code = body.doc_code.strip().upper()
     if code not in engine.ALL_DOCS:
         raise HTTPException(status_code=400, detail="Unknown document: %s" % body.doc_code)

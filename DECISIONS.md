@@ -53,3 +53,5 @@
 16:25: Chose to block withdrawal after SETTLED, REJECTED and AUTO_CLOSED. Withdrawal is a pre-approval right; un-paying settled money through a side door is not a thing. REJECT_RECOMMENDED stays withdrawable because the claim is still alive.
 
 16:40: Chose to close the four remaining input holes found by attacking the API a second time: unknown claim types, fake document codes, unparseable dates that crashed the engine with a 500, and reopening closed claims through the generic status endpoint. Every refusal answers 400 with a sentence a human can read. Closing also blocks the WITHDRAWN side door: the dedicated withdraw endpoint is the only exit.
+
+16:55: Chose to treat closed claims as immutable on Ritu's side too. A settled claim could have its estimate edited and be recalculated back to life through the ops endpoints — the worst hole of the third pass. Estimate replacement, recalculation, document marking and file uploads all refuse closed claims now. Unknown part types are refused everywhere because part type silently decides the depreciation rate. Empty notes are refused.
