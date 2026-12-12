@@ -221,3 +221,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+.env
+node_modules/
+*.db
+
+# --- ClaimDesk ---
+.env.*
+!.env.example
+
+node_modules/
+dist/
+build/
+
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# never ignore the seed data, it is what reset reads
+!data/
