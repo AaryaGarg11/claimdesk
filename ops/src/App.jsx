@@ -295,7 +295,7 @@ function Detail({ detail, onChanged }) {
       {err && <div className="banner error">{err}</div>}
 
       <nav className="tabs">
-        {["overview", "decision", "documents", "estimate", "history", "audit", "outbox"].map((t) => (
+        {["overview", "decision", "documents", "estimate", "history", "audit", "outbox", "ask ai"].map((t) => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
             {t}
           </button>
@@ -625,6 +625,8 @@ function Detail({ detail, onChanged }) {
         </div>
       )}
 
+      {tab === "ask ai" && <AskAi key={detail.claim_id} claimId={detail.claim_id} />}
+
       <div className="actions card">
         <h3>Actions</h3>
         <div className="row gap">
@@ -671,6 +673,87 @@ function Detail({ detail, onChanged }) {
           Rejections are never sent automatically. Confirming here writes the audit entry and only then sends the
           message.
         </p>
+      </div>
+    </div>
+  );
+}
+
+function AskAi({ claimId }) {
+  const [turns, setTurns] = useState([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const ask = async () => {
+    const q = input.trim();
+    if (!q || busy) return;
+    setInput("");
+    setTurns((t) => [...t, { role: "officer", text: q }]);
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api("/api/claims/" + claimId + "/copilot", {
+        method: "POST",
+        body: JSON.stringify({ message: q, actor: ACTOR }),
+      });
+      setTurns((t) => [...t, { role: "ai", text: r.reply, tools: r.tool_calls || [] }]);
+    } catch (e) {
+      setError(e.message);
+      setTurns((t) => [...t, { role: "ai", failed: true }]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <h3>Ask AI</h3>
+      <p className="tiny muted">
+        The copilot can read this claim and draft messages through the same service layer you use.
+        It has no tool that changes anything — approvals and rejections stay with you. Every call
+        it makes is shown here and written to the audit trail as actor <code>ai:copilot</code>.
+      </p>
+      {turns.length === 0 && (
+        <p className="muted">
+          Try: <em>“Why is this claim pending, and what should I tell the customer?”</em>
+        </p>
+      )}
+      {turns.map((t, i) =>
+        t.role === "officer" ? (
+          <div key={i} style={{ margin: "10px 0 4px" }}>
+            <strong>You:</strong> {t.text}
+          </div>
+        ) : (
+          <div key={i} style={{ margin: "4px 0 10px" }}>
+            <div className="chips" style={{ marginBottom: 4 }}>
+              {(t.tools || []).map((tc, j) => (
+                <span key={j} className="chip ok">
+                  🔧 {tc.tool}
+                </span>
+              ))}
+            </div>
+            {t.failed ? (
+              <span className="tiny" style={{ color: "crimson" }}>The copilot could not answer — see the error above.</span>
+            ) : (
+              <div style={{ whiteSpace: "pre-wrap" }}>{t.text}</div>
+            )}
+          </div>
+        )
+      )}
+      {busy && <p className="tiny muted">Copilot is thinking… (it may read a few tools first)</p>}
+      {error && <div className="banner error">{error}</div>}
+      <div className="row gap" style={{ marginTop: 10 }}>
+        <input
+          style={{ flex: 1 }}
+          placeholder="Ask about this claim…"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && ask()}
+          disabled={busy}
+        />
+        <button className="btn primary small" disabled={busy || !input.trim()} onClick={ask}>
+          Ask
+        </button>
       </div>
     </div>
   );

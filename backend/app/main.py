@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from . import engine, services, timeutil
+from . import agent, engine, services, timeutil
 from .config import API_PORT, CUSTOMER_URL, OPS_URL
 
 UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads"
@@ -32,6 +32,7 @@ from .models import (
 from .schemas import (
     ActorOnly,
     ClaimCreate,
+    CopilotAsk,
     DocumentAdd,
     EstimateReplace,
     NoteCreate,
@@ -563,6 +564,38 @@ def outbox(db: Session = Depends(get_db)):
         }
         for n in rows
     ]
+
+
+# ---------------------------------------------------------------- AI copilot (Level 3)
+
+@app.post("/api/claims/{claim_id}/copilot")
+def copilot_ask(claim_id: str, body: CopilotAsk, db: Session = Depends(get_db)):
+    """The Level 3 agent. Reads and drafts only: the tools it may call are a
+    whitelist of services.py read/draft functions, so it cannot approve money
+    or reject a claim. Every tool call is audited and returned to the screen."""
+    text = (body.message or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Ask a question first.")
+    c = services._claim_row(db, claim_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    if not agent.configured():
+        raise HTTPException(
+            status_code=400,
+            detail="AI copilot is not configured. Set LLM_API_KEY and restart the backend.",
+        )
+    now = timeutil.fmt(timeutil.now_naive())
+    try:
+        reply, tool_calls = agent.run(db, c, text)
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    services.audit(db, c.id, "ai:copilot", "AI_ASKED",
+                   {"question": text[:300],
+                    "tools_used": [t["tool"] for t in tool_calls],
+                    "reply_chars": len(reply or "")},
+                   now)
+    db.commit()
+    return {"reply": reply, "tool_calls": tool_calls}
 
 
 # ---------------------------------------------------------------- write

@@ -82,9 +82,13 @@ No Docker, no migrations, no auth, no TypeScript, no CSS framework, no state lib
 - Every status change and note is audited with actor, reason and time. Rejections require a distinct confirm action before any message is sent.
 - `POST /api/admin/reset` restores the seed; `scripts/smoke.py` proves file → queue → audit → reset.
 
-### Level 3 seam
+### Level 3 (built, optional)
 
-`backend/app/services.py` is written as discrete tool-shaped functions (`get_policy`, `get_claim`, `calc_payout`, `get_flags`, `draft_customer_message`) so an agent becomes wiring, not a rewrite. The engine and SLA job stay pure and clock-free.
+The ops reviewer copilot. A new **Ask AI** tab in the ops detail view: the officer asks about the claim in plain English, and the model answers through the OpenAI-compatible proxy — but its only capabilities are the five tool-shaped functions in `services.py` (`get_policy`, `get_claim`, `calc_payout`, `get_flags`, `draft_customer_message`). It has no tool that changes anything, so it cannot approve money or reject a claim; every tool call is shown in the chat and written to the audit trail as actor `ai:copilot`.
+
+Enable it with `LLM_API_KEY` in the environment before starting the backend (see `.env.example`). Without a key the endpoint answers `400` and everything else runs exactly as before; `scripts/check_llm.py` verifies the key works.
+
+The engine and SLA job stay pure and clock-free — the agent reads results, it never computes them.
 
 ---
 
@@ -223,6 +227,6 @@ BRIEF.md         the build brief this implements
 
 ---
 
-## Level 3 (designed, not built)
+## Level 3 (built — the ops reviewer copilot)
 
-One agent — a customer filing assistant or an ops reviewer copilot — acting only through the functions in `services.py`. Every call logged and visible, never approving money, never rejecting a claim. The service layer already has that shape; no schema change is needed.
+One agent — the ops reviewer copilot — acting only through the functions in `services.py` (`backend/app/agent.py`, endpoint `POST /api/claims/{claim_id}/copilot`, UI: the "Ask AI" tab in the ops app). Every tool call logged to the audit trail and shown on screen, never approving money, never rejecting a claim: the tool whitelist contains no write capability, so the guard is structural, not prompt-based. Requires `LLM_API_KEY`; without it the app runs unchanged.

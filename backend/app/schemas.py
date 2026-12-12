@@ -61,5 +61,10 @@ class DocumentAdd(BaseModel):
     actor: str = "customer"
 
 
+class CopilotAsk(BaseModel):
+    message: str
+    actor: str = "ops:Ritu"
+
+
 class SlaRequest(BaseModel):
     now: str
