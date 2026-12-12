@@ -204,6 +204,9 @@ function Detail({ detail, onChanged }) {
     }
   }
 
+  const isApproval = ["APPROVED", "FAST_TRACK_APPROVED", "SETTLED"].includes(status);
+  const needsAmount = isApproval && (approvedAmount === "" || Number(approvedAmount) < 0);
+
   const changeStatus = () =>
     act("status", () =>
       api("/api/claims/" + detail.claim_id + "/status", {
@@ -630,11 +633,12 @@ function Detail({ detail, onChanged }) {
               <option key={s} value={s}>{STATUS_LABEL[s]}</option>
             ))}
           </select>
-          {["APPROVED", "FAST_TRACK_APPROVED", "SETTLED"].includes(status) && (
+          {isApproval && (
             <input
               type="number"
               className="reason"
               style={{ maxWidth: 160 }}
+              min="0"
               placeholder="Approved amount ₹"
               value={approvedAmount}
               onChange={(e) => setApprovedAmount(e.target.value)}
@@ -646,9 +650,17 @@ function Detail({ detail, onChanged }) {
             value={reason}
             onChange={(e) => setReason(e.target.value)}
           />
-          <button className="btn primary small" disabled={busy === "status"} onClick={changeStatus}>
+          <button
+            className="btn primary small"
+            disabled={busy === "status" || needsAmount}
+            title={needsAmount ? "Type the approved amount — the customer is told this number" : ""}
+            onClick={changeStatus}
+          >
             Change status
           </button>
+          {needsAmount && (
+            <span className="tiny muted">An approval needs the approved amount.</span>
+          )}
           {detail.status === "REJECT_RECOMMENDED" && (
             <button className="btn danger small" disabled={busy === "reject"} onClick={confirmRejection}>
               Confirm rejection & notify

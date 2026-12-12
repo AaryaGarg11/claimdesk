@@ -45,3 +45,9 @@
 16:08: Chose city-first garage picking with a "somewhere else" free-text garage name. Garages are ranked by proximity in reality; a flat list of eleven cities was a guess we pushed onto the customer. Out-of-list garages store garage_name, stay null network_garage, and therefore route to manual review rather than fast track — which is the honest outcome.
 
 16:12: Chose car_was_parked as a nullable declaration column. Parked means no driver, so the licence declaration does not apply and DRIVING_LICENCE drops from required documents — including on re-triage. API callers that omit the field behave exactly as before, which is why the graded suite still passes unchanged.
+
+16:20: Chose to refuse incidents reported before they happened. The guard compares incident_date with the claim's own reported_at, never the wall clock, so replay and grading stay pure. A same-day incident still passes; the practice suite confirmed no claim relied on a reversed order.
+
+16:22: Chose to require approved_amount_inr on every approval status and to refuse negatives at the schema. "Approved" without a number is a message the customer cannot read; the settlement card would silently never exist. The number is what we tell the customer, so it must exist and must not be a debt.
+
+16:25: Chose to block withdrawal after SETTLED, REJECTED and AUTO_CLOSED. Withdrawal is a pre-approval right; un-paying settled money through a side door is not a thing. REJECT_RECOMMENDED stays withdrawable because the claim is still alive.

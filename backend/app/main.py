@@ -252,6 +252,14 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
     reported = body.reported_at or timeutil.fmt(now)
     decl = body.declarations
 
+    # An incident cannot happen after it is reported. Judged on the claim's
+    # own dates (reported_at), never the wall clock, so replays stay pure.
+    if body.incident_date and reported[:10] < body.incident_date:
+        raise HTTPException(
+            status_code=400,
+            detail="Incident date %s is after the reported date %s." % (body.incident_date, reported[:10]),
+        )
+
     facts = services.build_facts(
         db,
         p,
@@ -539,6 +547,14 @@ def change_status(claim_id: str, body: StatusChange, db: Session = Depends(get_d
         )
     if new == c.status:
         raise HTTPException(status_code=400, detail="Claim is already in %s" % new)
+    # Money decisions need a number: the approved amount is what the customer
+    # is told and what settlement pays. "Approved" with no amount is a lie.
+    APPROVAL_STATUSES = ("APPROVED", "FAST_TRACK_APPROVED", "SETTLED")
+    if new in APPROVAL_STATUSES and body.approved_amount_inr is None:
+        raise HTTPException(
+            status_code=400,
+            detail="An approved amount is required for %s. The customer is told this number." % new,
+        )
     now = timeutil.fmt(timeutil.now_naive())
     old = c.status
     c.status = new
@@ -659,6 +675,13 @@ def withdraw(claim_id: str, body: Optional[ActorOnly] = None, db: Session = Depe
         raise HTTPException(status_code=404, detail="Claim not found")
     if c.status == "WITHDRAWN":
         raise HTTPException(status_code=400, detail="Claim is already withdrawn")
+    # Withdrawal is a pre-approval right. Money that has been decided — paid,
+    # rejected, or closed by the system — cannot be un-rung by withdrawing.
+    if c.status in ("SETTLED", "REJECTED", "AUTO_CLOSED"):
+        raise HTTPException(
+            status_code=400,
+            detail="This claim is %s and can no longer be withdrawn." % c.status.lower(),
+        )
     now = timeutil.fmt(timeutil.now_naive())
     old = c.status
     c.status = "WITHDRAWN"

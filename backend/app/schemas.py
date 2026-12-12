@@ -16,7 +16,7 @@ class Declaration(BaseModel):
 class EstimateLineIn(BaseModel):
     item: str = ""
     part_type: str = "metal"
-    amount_inr: int = 0
+    amount_inr: int = Field(default=0, ge=0)
 
 
 class ClaimCreate(BaseModel):
@@ -48,7 +48,7 @@ class StatusChange(BaseModel):
     status: str
     reason: Optional[str] = None
     actor: str = "ops"
-    approved_amount_inr: Optional[int] = None
+    approved_amount_inr: Optional[int] = Field(default=None, ge=0)
 
 
 class ActorOnly(BaseModel):

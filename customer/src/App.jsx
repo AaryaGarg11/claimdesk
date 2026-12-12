@@ -413,7 +413,12 @@ function Filing({ onFiled, onOpenTracked }) {
           <h1>When did it happen?</h1>
           <label className="field">
             <span>Incident date</span>
-            <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} />
+            <input
+              type="date"
+              max={IST().slice(0, 10)}
+              value={incidentDate}
+              onChange={(e) => setIncidentDate(e.target.value)}
+            />
           </label>
           <label className="field">
             <span>What happened, in your words?</span>
