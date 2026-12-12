@@ -1,0 +1,768 @@
+import { useEffect, useMemo, useState } from "react";
+import { api, money, STATUS_LABEL, DOC_LABEL, ALL_DOCS } from "./api";
+
+const STEPS = ["Policy", "Type", "Incident", "Garage", "Documents", "Estimate", "Review"];
+const TYPES = [
+  { id: "accident", label: "Accident", hint: "Collision, scrape, hit in a car park" },
+  { id: "theft", label: "Theft", hint: "Car or parts stolen" },
+  { id: "flood", label: "Flood", hint: "Water damage" },
+  { id: "glass", label: "Glass", hint: "Windscreen or window only" },
+];
+const PART_TYPES = ["metal", "plastic", "glass", "paint", "labour", "total"];
+const IST = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(
+    d.getMinutes()
+  )}:${p(d.getSeconds())}`;
+};
+
+export default function App() {
+  const [claimId, setClaimId] = useState(() => localStorage.getItem("claimdesk.claim"));
+  if (claimId) {
+    return (
+      <Shell>
+        <Tracker
+          claimId={claimId}
+          onNew={() => {
+            localStorage.removeItem("claimdesk.claim");
+            setClaimId(null);
+          }}
+        />
+      </Shell>
+    );
+  }
+  return (
+    <Shell>
+      <Filing
+        onFiled={(id) => {
+          localStorage.setItem("claimdesk.claim", id);
+          setClaimId(id);
+        }}
+        onOpenTracked={() => {
+          const existing = localStorage.getItem("claimdesk.claim");
+          if (existing) setClaimId(existing);
+        }}
+      />
+    </Shell>
+  );
+}
+
+function Shell({ children }) {
+  return (
+    <div className="phone">
+      <header className="brandbar">
+        <div className="logo">ClaimDesk</div>
+        <div className="tag">Motor claims, without the guesswork</div>
+      </header>
+      {children}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ filing */
+
+function Filing({ onFiled, onOpenTracked }) {
+  const [step, setStep] = useState(0);
+  const [policy, setPolicy] = useState(null);
+  const [policyNo, setPolicyNo] = useState("");
+  const [regNo, setRegNo] = useState("");
+  const [lookupErr, setLookupErr] = useState("");
+  const [claimType, setClaimType] = useState("");
+  const [incidentDate, setIncidentDate] = useState("");
+  const [description, setDescription] = useState("");
+  const [garages, setGarages] = useState([]);
+  const [garageId, setGarageId] = useState("");
+  const [docs, setDocs] = useState({
+    RC: true,
+    DRIVING_LICENCE: true,
+    PHOTOS: true,
+    REPAIR_ESTIMATE: false,
+    FIR: false,
+    BOTH_KEYS: false,
+  });
+  const [skipEstimate, setSkipEstimate] = useState(false);
+  const [lines, setLines] = useState([]);
+  const [preview, setPreview] = useState(null);
+  const [previewErr, setPreviewErr] = useState("");
+  const [previewing, setPreviewing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitErr, setSubmitErr] = useState("");
+
+  useEffect(() => {
+    api("/api/garages").then(setGarages).catch(() => {});
+  }, []);
+
+  const submittedDocs = useMemo(() => ALL_DOCS.filter((d) => docs[d]), [docs]);
+
+  const estimateLines = useMemo(
+    () =>
+      lines
+        .filter((l) => l.item.trim() && Number(l.amount_inr) > 0)
+        .map((l) => ({ item: l.item, part_type: l.part_type, amount_inr: Number(l.amount_inr) })),
+    [lines]
+  );
+
+  const payload = useMemo(
+    () => ({
+      policy_no: policy ? policy.policy_no : policyNo,
+      claim_type: claimType,
+      incident_date: incidentDate,
+      reported_at: IST(),
+      garage_id: garageId || null,
+      description,
+      declarations: {
+        driver_had_valid_licence: true,
+        alcohol_involved: false,
+        commercial_use: false,
+        cause: claimType === "theft" ? "theft" : claimType === "flood" ? "flood" : "collision",
+      },
+      documents_submitted: submittedDocs,
+      estimate: claimType === "theft" || skipEstimate ? [] : estimateLines,
+    }),
+    [policy, policyNo, claimType, incidentDate, garageId, description, submittedDocs, skipEstimate, estimateLines]
+  );
+
+  useEffect(() => {
+    if (step !== 6) return;
+    let alive = true;
+    setPreviewing(true);
+    setPreviewErr("");
+    api("/api/claims/preview", { method: "POST", body: JSON.stringify(payload) })
+      .then((p) => alive && setPreview(p))
+      .catch((e) => alive && setPreviewErr(e.message))
+      .finally(() => alive && setPreviewing(false));
+    return () => {
+      alive = false;
+    };
+  }, [step]);
+
+  async function lookup() {
+    setLookupErr("");
+    try {
+      const q = new URLSearchParams();
+      if (policyNo.trim()) q.set("policy_no", policyNo.trim());
+      if (regNo.trim()) q.set("reg_no", regNo.trim());
+      const p = await api("/api/policies/lookup?" + q.toString());
+      setPolicy(p);
+      if (!regNo) setRegNo(p.reg_no);
+    } catch (e) {
+      setPolicy(null);
+      setLookupErr(e.message);
+    }
+  }
+
+  function canNext() {
+    if (step === 0) return !!policy;
+    if (step === 1) return !!claimType;
+    if (step === 2) return /^\d{4}-\d{2}-\d{2}$/.test(incidentDate) && description.trim().length >= 5;
+    if (step === 3) return !!garageId;
+    if (step === 4) return true;
+    if (step === 5) return true;
+    return true;
+  }
+
+  async function submit() {
+    setSubmitting(true);
+    setSubmitErr("");
+    try {
+      const res = await api("/api/claims", { method: "POST", body: JSON.stringify(payload) });
+      onFiled(res.claim_id);
+    } catch (e) {
+      setSubmitErr(e.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="app-body">
+      {step === 0 && (
+        <section>
+          <h1>Let's find your policy</h1>
+          <p className="lede">
+            Your policy number is on the renewal email. The registration is on your number plate.
+          </p>
+          <label className="field">
+            <span>Policy number</span>
+            <input
+              value={policyNo}
+              placeholder="MP-1001"
+              onChange={(e) => setPolicyNo(e.target.value.toUpperCase())}
+            />
+          </label>
+          <label className="field">
+            <span>Registration</span>
+            <input
+              value={regNo}
+              placeholder="KA05MH1234"
+              onChange={(e) => setRegNo(e.target.value.toUpperCase())}
+            />
+          </label>
+          <button className="btn ghost" onClick={lookup} disabled={!policyNo && !regNo}>
+            Find my policy
+          </button>
+          {lookupErr && <div className="alert error">{lookupErr}</div>}
+          {policy && (
+            <div className="card verified">
+              <div className="row between">
+                <strong>{policy.policy_no}</strong>
+                <span className="pill ok">Found</span>
+              </div>
+              <div>{policy.make_model} · {policy.reg_no}</div>
+              <div className="muted">
+                {policy.holder_first_name} · {policy.city} · IDV {money(policy.idv_inr)}
+              </div>
+            </div>
+          )}
+          <p className="tiny muted">
+            No claim yet?{" "}
+            <a href="#" onClick={(e) => { e.preventDefault(); onOpenTracked(); }}>
+              Open my tracked claim
+            </a>
+          </p>
+        </section>
+      )}
+
+      {step === 1 && (
+        <section>
+          <h1>What happened?</h1>
+          <div className="type-grid">
+            {TYPES.map((t) => (
+              <button
+                key={t.id}
+                className={"type-card" + (claimType === t.id ? " selected" : "")}
+                onClick={() => setClaimType(t.id)}
+              >
+                <strong>{t.label}</strong>
+                <span>{t.hint}</span>
+              </button>
+            ))}
+          </div>
+          {claimType === "theft" && (
+            <div className="alert info">Theft claims are settled on the insured value, not per part.</div>
+          )}
+        </section>
+      )}
+
+      {step === 2 && (
+        <section>
+          <h1>When did it happen?</h1>
+          <label className="field">
+            <span>Incident date</span>
+            <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>What happened, in your words?</span>
+            <textarea
+              rows={4}
+              value={description}
+              placeholder="Someone hit the rear bumper while the car was parked."
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </label>
+          <p className="tiny muted">A few words is enough. We can ask for detail later.</p>
+        </section>
+      )}
+
+      {step === 3 && (
+        <section>
+          <h1>Where will the car be repaired?</h1>
+          <p className="lede">Network garages are cashless. Others are reimbursement.</p>
+          <div className="list">
+            {garages.map((g) => (
+              <button
+                key={g.garage_id}
+                className={"option" + (garageId === g.garage_id ? " selected" : "")}
+                onClick={() => setGarageId(g.garage_id)}
+              >
+                <div className="row between">
+                  <strong>{g.name}</strong>
+                  <span className={"pill " + (g.network ? "ok" : "warn")}>
+                    {g.network ? "Cashless" : "Reimbursement"}
+                  </span>
+                </div>
+                <span className="muted">{g.city}</span>
+              </button>
+            ))}
+            {garages.length === 0 && <div className="muted">Loading garages…</div>}
+          </div>
+        </section>
+      )}
+
+      {step === 4 && (
+        <section>
+          <h1>Which documents do you have?</h1>
+          <p className="lede">Anything you don't have now can be sent later.</p>
+          <div className="list">
+            {ALL_DOCS.map((d) => (
+              <div className="doc-row" key={d}>
+                <div>
+                  <strong>{DOC_LABEL[d]}</strong>
+                  <div className="tiny muted">{docs[d] ? "Ready to attach" : "Send later"}</div>
+                </div>
+                <button
+                  className={"toggle" + (docs[d] ? " on" : "")}
+                  onClick={() => setDocs({ ...docs, [d]: !docs[d] })}
+                >
+                  {docs[d] ? "I have it" : "Send later"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {step === 5 && (
+        <section>
+          <h1>What did the garage quote?</h1>
+          {claimType === "theft" ? (
+            <div className="alert info">
+              Theft has no parts estimate. Nothing to enter here.
+            </div>
+          ) : (
+            <>
+              <p className="lede">
+                No estimate yet? That's fine — file anyway, and add it when you have it.
+              </p>
+              {!skipEstimate &&
+                lines.map((l, i) => (
+                  <div className="line-edit" key={i}>
+                    <input
+                      placeholder="Item (rear bumper)"
+                      value={l.item}
+                      onChange={(e) => {
+                        const next = [...lines];
+                        next[i] = { ...next[i], item: e.target.value };
+                        setLines(next);
+                      }}
+                    />
+                    <select
+                      value={l.part_type}
+                      onChange={(e) => {
+                        const next = [...lines];
+                        next[i] = { ...next[i], part_type: e.target.value };
+                        setLines(next);
+                      }}
+                    >
+                      {PART_TYPES.map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      placeholder="Amount ₹"
+                      value={l.amount_inr}
+                      onChange={(e) => {
+                        const next = [...lines];
+                        next[i] = { ...next[i], amount_inr: e.target.value };
+                        setLines(next);
+                      }}
+                    />
+                    <button
+                      className="icon"
+                      onClick={() => setLines(lines.filter((_, j) => j !== i))}
+                      aria-label="Remove line"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              <div className="row gap">
+                {!skipEstimate && (
+                  <button
+                    className="btn ghost small"
+                    onClick={() =>
+                      setLines([...lines, { item: "", part_type: "metal", amount_inr: "" }])
+                    }
+                  >
+                    + Add a line
+                  </button>
+                )}
+                <label className="check inline">
+                  <input
+                    type="checkbox"
+                    checked={skipEstimate}
+                    onChange={(e) => {
+                      setSkipEstimate(e.target.checked);
+                      if (e.target.checked) setLines([]);
+                    }}
+                  />
+                  I don't have an estimate yet
+                </label>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {step === 6 && (
+        <section>
+          <h1>Here's the picture</h1>
+          <p className="lede">
+            This is what we can tell you before you commit. Nothing is final yet.
+          </p>
+          {previewing && <div className="card muted">Working out your estimate…</div>}
+          {previewErr && <div className="alert error">{previewErr}</div>}
+          {preview && (
+            <>
+              <div className="card payout">
+                <div className="tiny muted">Estimated payout</div>
+                <div className="big">{money(preview.estimated_payable_inr)}</div>
+                <div className="tiny muted">
+                  {preview.estimated_payable_inr === null
+                    ? "The estimate is calculated once your claim is checked. Never a promise."
+                    : "Estimated, not final. Your insurer confirms the amount."}
+                </div>
+                {preview.customer_pays_inr !== null && (
+                  <div className="tiny muted">You would pay {money(preview.customer_pays_inr)}</div>
+                )}
+              </div>
+
+              {claimType !== "theft" && estimateLines.length > 0 && (
+                <div className="card">
+                  <div className="row between">
+                    <strong>Your estimate</strong>
+                    <span className="muted">{money(preview.gross_estimate_inr)}</span>
+                  </div>
+                  <table className="lines">
+                    <tbody>
+                      {estimateLines.map((l, i) => (
+                        <tr key={i}>
+                          <td>{l.item}</td>
+                          <td className="muted">{l.part_type}</td>
+                          <td className="num">{money(l.amount_inr)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="tiny muted">
+                    Depreciation is applied per part once the claim is checked.
+                  </div>
+                </div>
+              )}
+
+              {claimType === "theft" && (
+                <div className="card">
+                  <strong>Settled on insured value</strong>
+                  <p className="tiny muted">
+                    IDV{" "}
+                    {money(
+                      preview.decision && preview.decision.facts
+                        ? preview.decision.facts.idv_inr
+                        : policy && policy.idv_inr
+                    )}{" "}
+                    minus the ₹1,000 deductible. No parts breakdown.
+                  </p>
+                </div>
+              )}
+
+              <div className="card">
+                <strong>Still to send</strong>
+                {preview.missing_documents && preview.missing_documents.length > 0 ? (
+                  <ul className="plain">
+                    {preview.missing_documents.map((d) => (
+                      <li key={d}>{DOC_LABEL[d] || d}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="tiny muted">Everything we need is attached.</p>
+                )}
+                <div className="tiny muted">You can send these later from the tracker.</div>
+              </div>
+
+              <div className="card">
+                <strong>What it costs you either way</strong>
+                <ul className="plain">
+                  <li>₹1,000 deductible is deducted from any approved amount.</li>
+                  <li>
+                    {policy && policy.ncb_percent > 0
+                      ? `Your ${policy.ncb_percent}% no-claim bonus is at risk if you claim.`
+                      : "No no-claim bonus at risk on this policy."}
+                  </li>
+                </ul>
+              </div>
+
+              {preview.garage && (
+                <div className="card">
+                  <span className={"pill " + (preview.garage.network ? "ok" : "warn")}>
+                    {preview.garage.network ? "Cashless garage" : "Reimbursement garage"}
+                  </span>
+                  <div className="tiny muted">
+                    {preview.garage.network
+                      ? "We settle with the garage directly."
+                      : "You pay the garage and we reimburse you."}
+                  </div>
+                </div>
+              )}
+
+              {submitErr && <div className="alert error">{submitErr}</div>}
+              <button className="btn primary" onClick={submit} disabled={submitting || previewing}>
+                {submitting ? "Submitting…" : "Submit claim"}
+              </button>
+              <p className="tiny muted center">
+                Estimated payout, not a settlement. You can withdraw before approval.
+              </p>
+            </>
+          )}
+        </section>
+      )}
+
+      <nav className="wizard-nav">
+        <button className="btn ghost" onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0}>
+          Back
+        </button>
+        {step < 6 ? (
+          <button className="btn primary" onClick={() => setStep(step + 1)} disabled={!canNext()}>
+            Continue
+          </button>
+        ) : (
+          <button className="btn ghost" onClick={() => onOpenTracked()}>
+            My claim
+          </button>
+        )}
+      </nav>
+
+      <div className="progress">
+        {STEPS.map((s, i) => (
+          <div key={s} className={"dot" + (i <= step ? " on" : "")} title={s} />
+        ))}
+      </div>
+      <div className="tiny muted center">
+        Step {step + 1} of {STEPS.length} · {STEPS[step]}
+      </div>
+    </main>
+  );
+}
+
+/* ----------------------------------------------------------------- tracker */
+
+const NEXT_TEXT = {
+  SUBMITTED: "We're checking the details. You'll hear from us shortly.",
+  DOCS_PENDING: "Send the missing documents and we'll pick it straight back up.",
+  CUSTOMER_CONFIRMATION_PENDING: "You have a decision to make — open the messages below.",
+  MANUAL_REVIEW: "Someone is reviewing this by hand. No action needed from you right now.",
+  SENIOR_REVIEW: "A senior reviewer is looking at this. No action needed.",
+  FAST_TRACK_APPROVED: "Approved. We'll settle with the garage.",
+  APPROVED: "Approved. Settlement starts now.",
+  SETTLED: "Settled. Nothing further is needed.",
+  REJECT_RECOMMENDED: "We're checking something. Nothing is decided yet.",
+  REJECTED: "This claim could not be approved. The message explains why.",
+  AUTO_CLOSED: "This claim was closed because we didn't hear back.",
+  WITHDRAWN: "You withdrew this claim. Your no-claim bonus is preserved.",
+};
+
+function Tracker({ claimId, onNew }) {
+  const [claim, setClaim] = useState(null);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState("");
+  const [note, setNote] = useState("");
+
+  async function load(silent) {
+    if (!silent) setLoading(true);
+    try {
+      const c = await api("/api/claims/" + claimId);
+      setClaim(c);
+      setErr("");
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load(false);
+    const t = setInterval(() => load(true), 6000);
+    return () => clearInterval(t);
+  }, [claimId]);
+
+  async function sendDoc(doc) {
+    setSending(doc);
+    try {
+      await api("/api/claims/" + claimId + "/notes", {
+        method: "POST",
+        body: JSON.stringify({
+          body: "Customer says they have sent: " + (DOC_LABEL[doc] || doc),
+          actor: "customer",
+          is_internal: false,
+        }),
+      });
+      await load(true);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setSending("");
+    }
+  }
+
+  async function withdraw() {
+    if (!confirm("Withdraw this claim? Your no-claim bonus is preserved. This cannot be undone.")) return;
+    try {
+      await api("/api/claims/" + claimId + "/withdraw", {
+        method: "POST",
+        body: JSON.stringify({ actor: "customer", reason: "customer declined after advisory" }),
+      });
+      await load(true);
+    } catch (e) {
+      setErr(e.message);
+    }
+  }
+
+  async function addNote() {
+    if (!note.trim()) return;
+    try {
+      await api("/api/claims/" + claimId + "/notes", {
+        method: "POST",
+        body: JSON.stringify({ body: note.trim(), actor: "customer" }),
+      });
+      setNote("");
+      await load(true);
+    } catch (e) {
+      setErr(e.message);
+    }
+  }
+
+  if (loading && !claim) return <main className="app-body"><div className="card muted">Loading your claim…</div></main>;
+  if (err && !claim)
+    return (
+      <main className="app-body">
+        <div className="alert error">{err}</div>
+        <button className="btn ghost" onClick={() => load(false)}>Try again</button>
+        <button className="btn primary" onClick={onNew}>Start a new claim</button>
+      </main>
+    );
+  if (!claim) return null;
+
+  const approved = claim.status === "APPROVED" || claim.status === "FAST_TRACK_APPROVED";
+  const closed = ["SETTLED", "REJECTED", "AUTO_CLOSED", "WITHDRAWN"].includes(claim.status);
+
+  return (
+    <main className="app-body">
+      <div className="row between">
+        <div>
+          <div className="tiny muted">Claim</div>
+          <h1>{claim.claim_id}</h1>
+        </div>
+        <span className={"pill status " + claim.status.toLowerCase()}>{STATUS_LABEL[claim.status] || claim.status}</span>
+      </div>
+      <div className="tiny muted">
+        {claim.make_model} · {claim.reg_no} · {claim.claim_type}
+      </div>
+
+      <div className="card payout">
+        <div className="tiny muted">{approved ? "Approved amount" : "Estimated payout"}</div>
+        <div className="big">
+          {money(approved ? claim.approved_amount_inr ?? claim.estimated_payable_inr : claim.estimated_payable_inr)}
+        </div>
+        <div className="tiny muted">
+          {approved
+            ? "This is approved. Settlement is next."
+            : claim.estimated_payable_inr === null
+            ? "An estimate appears here once your claim has been checked."
+            : "Estimated, not final."}
+        </div>
+        {claim.customer_pays_inr !== null && claim.customer_pays_inr !== undefined && (
+          <div className="tiny muted">Your share: {money(claim.customer_pays_inr)}</div>
+        )}
+      </div>
+
+      <div className="card">
+        <strong>What's happening</strong>
+        <p className="tiny">{NEXT_TEXT[claim.status] || "We're working on it."}</p>
+        {claim.status === "REJECT_RECOMMENDED" && (
+          <p className="tiny muted">
+            We haven't rejected anything. If we do, you'll get a message explaining why and how to respond.
+          </p>
+        )}
+      </div>
+
+      {claim.documents_missing && claim.documents_missing.length > 0 && !closed && (
+        <div className="card">
+          <strong>What we need from you</strong>
+          <div className="list">
+            {claim.documents_missing.map((d) => (
+              <div className="doc-row" key={d}>
+                <div>
+                  <strong>{DOC_LABEL[d] || d}</strong>
+                  <div className="tiny muted">Not received yet</div>
+                </div>
+                <button className="btn ghost small" disabled={sending === d} onClick={() => sendDoc(d)}>
+                  {sending === d ? "Sending…" : "I've sent it"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="card">
+        <strong>What happens next</strong>
+        <p className="tiny">
+          {closed
+            ? "This claim is closed. You can file a new claim at any time."
+            : "We'll message you at each step. You don't need to call."}
+        </p>
+      </div>
+
+      <div className="card">
+        <strong>Timeline</strong>
+        <ul className="timeline">
+          {[...claim.status_history].reverse().map((h, i) => (
+            <li key={i}>
+              <div className="dotline" />
+              <div>
+                <strong>{STATUS_LABEL[h.to_status] || h.to_status}</strong>
+                <div className="tiny muted">
+                  {h.changed_at} · {h.actor}
+                  {h.reason ? " · " + h.reason : ""}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="card">
+        <strong>Messages we sent</strong>
+        {claim.outbox.length === 0 && <p className="tiny muted">No messages yet.</p>}
+        <ul className="plain">
+          {claim.outbox.map((o) => (
+            <li key={o.id}>
+              <strong>{o.template}</strong>
+              <div className="tiny muted">{o.created_at}</div>
+              {o.payload && o.payload.body && <div className="tiny">{o.payload.body}</div>}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {claim.status === "CUSTOMER_CONFIRMATION_PENDING" && (
+        <div className="card warnbox">
+          <strong>Your no-claim bonus</strong>
+          <p className="tiny">
+            Claiming may cost you your {claim.ncb_percent}% discount at renewal. You can withdraw and keep it.
+          </p>
+          <button className="btn ghost small" onClick={withdraw}>Withdraw and keep my bonus</button>
+        </div>
+      )}
+
+      {!closed && claim.status !== "CUSTOMER_CONFIRMATION_PENDING" && (
+        <p className="tiny muted center">
+          <a href="#" onClick={(e) => { e.preventDefault(); if (confirm("Withdraw this claim? Your no-claim bonus is preserved.")) withdraw(); }}>
+            Withdraw this claim
+          </a>
+        </p>
+      )}
+
+      <div className="card">
+        <strong>Add something to your claim</strong>
+        <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="A detail we should know…" />
+        <button className="btn ghost small" onClick={addNote}>Send to the team</button>
+      </div>
+
+      <button className="btn primary" onClick={onNew}>File another claim</button>
+    </main>
+  );
+}
