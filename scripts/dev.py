@@ -18,6 +18,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NPM = "npm.cmd" if sys.platform.startswith("win") else "npm"
 
+
+def load_dotenv(path):
+    """Optional .env at the repo root (gitignored). Real environment wins."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k:
+            os.environ.setdefault(k, v)
+
+
+load_dotenv(ROOT / ".env")
+
 API_PORT = int(os.getenv("API_PORT", "8000"))
 CUSTOMER_PORT = int(os.getenv("CUSTOMER_PORT", "3000"))
 OPS_PORT = int(os.getenv("OPS_PORT", "3001"))
