@@ -67,6 +67,8 @@ class Claim(Base):
     reminders_sent = Column(Integer, default=0)
     last_reminder_at = Column(String, nullable=True)
     approved_amount_inr = Column(Integer, nullable=True)
+    car_was_parked = Column(Integer, nullable=True)
+    garage_name = Column(String, nullable=True)
 
     engine_rule = Column(String, nullable=True)
     engine_decision = Column(Text, nullable=True)

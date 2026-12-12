@@ -8,6 +8,9 @@ class Declaration(BaseModel):
     alcohol_involved: bool = False
     commercial_use: bool = False
     cause: str = "collision"
+    # None = not stated (API callers from before this field existed).
+    # True = the car was parked, so there was no driver to check a licence for.
+    car_was_parked: Optional[bool] = None
 
 
 class EstimateLineIn(BaseModel):
@@ -23,6 +26,7 @@ class ClaimCreate(BaseModel):
     incident_date: str
     reported_at: Optional[str] = None
     garage_id: Optional[str] = None
+    garage_name: Optional[str] = None
     description: str = ""
     declarations: Declaration = Field(default_factory=Declaration)
     documents_submitted: List[str] = Field(default_factory=list)

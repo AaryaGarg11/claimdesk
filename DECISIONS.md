@@ -37,3 +37,11 @@
 13:31: Chose POST /api/claims/{id}/documents to re-triage on upload while keeping the original reported_at. A late document cannot launder a LATE_INTIMATION flag, and duplicate checks exclude the claim itself.
 
 13:32: Chose to apply the engine's new status on an explicit recalculate, with a status_history entry attributed to engine:recalculate. Ops never gets a silent override in either direction.
+
+15:45: Chose to stop the SLA clock for terminal statuses. A settled claim cannot be late; sla_block returns no next-due and no breach, and priority_for checks the status before the breach tier. Found because settled seed claims were topping the urgent worklist with 7131h "breaches".
+
+16:05: Chose to skip the garage step for theft. A stolen car is not going to a workshop, and theft pays IDV minus deductible, so the garage has no effect on the math. The step disappears instead of being optional, because an optional dumb question is still dumb.
+
+16:08: Chose city-first garage picking with a "somewhere else" free-text garage name. Garages are ranked by proximity in reality; a flat list of eleven cities was a guess we pushed onto the customer. Out-of-list garages store garage_name, stay null network_garage, and therefore route to manual review rather than fast track — which is the honest outcome.
+
+16:12: Chose car_was_parked as a nullable declaration column. Parked means no driver, so the licence declaration does not apply and DRIVING_LICENCE drops from required documents — including on re-triage. API callers that omit the field behave exactly as before, which is why the graded suite still passes unchanged.

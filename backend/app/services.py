@@ -221,6 +221,7 @@ def claim_facts(db, claim):
             "alcohol_involved": bool(claim.alcohol_involved),
             "commercial_use": bool(claim.commercial_use),
             "cause": claim.cause,
+            "car_was_parked": bool(claim.car_was_parked) if claim.car_was_parked is not None else None,
         },
         get_documents(db, claim.id),
         get_estimate_lines(db, claim.id),
@@ -295,11 +296,13 @@ def get_claim(db, claim_id, now_dt=None):
         "reported_at": c.reported_at,
         "description": c.description,
         "garage": g,
+        "garage_name": c.garage_name,
         "declarations": {
             "driver_had_valid_licence": bool(c.driver_had_valid_licence),
             "alcohol_involved": bool(c.alcohol_involved),
             "commercial_use": bool(c.commercial_use),
             "cause": c.cause,
+            "car_was_parked": bool(c.car_was_parked) if c.car_was_parked is not None else None,
         },
         "status": c.status,
         "status_updated_at": c.status_updated_at,
@@ -318,8 +321,8 @@ def get_claim(db, claim_id, now_dt=None):
         "flag_details": get_flags(db, c.id),
         "documents_submitted": get_documents(db, c.id),
         "document_details": get_document_details(db, c.id),
-        "documents_required": engine.required_documents(c.claim_type),
-        "documents_missing": engine.missing_documents(c.claim_type, get_documents(db, c.id)),
+        "documents_required": engine.required_documents(c.claim_type, _decl_of(c)),
+        "documents_missing": engine.missing_documents(c.claim_type, get_documents(db, c.id), _decl_of(c)),
         "estimate_lines": get_estimate_lines(db, c.id),
         "decision": decision,
         "status_history": [
@@ -361,6 +364,16 @@ def _json(s):
         return json.loads(s or "{}")
     except ValueError:
         return {}
+
+
+def _decl_of(claim):
+    return {
+        "driver_had_valid_licence": bool(claim.driver_had_valid_licence),
+        "alcohol_involved": bool(claim.alcohol_involved),
+        "commercial_use": bool(claim.commercial_use),
+        "cause": claim.cause,
+        "car_was_parked": bool(claim.car_was_parked) if claim.car_was_parked is not None else None,
+    }
 
 
 def _notif_row(n):

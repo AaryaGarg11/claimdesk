@@ -76,13 +76,17 @@ METAL_TABLE = [
 METAL_OVER_60 = 40
 
 
-def required_documents(claim_type):
-    return list(REQUIRED_DOCS.get(claim_type, ["RC"]))
+def required_documents(claim_type, declarations=None):
+    docs = list(REQUIRED_DOCS.get(claim_type, ["RC"]))
+    # A parked car had no driver, so there is no licence to ask for.
+    if declarations and declarations.get("car_was_parked"):
+        docs = [d for d in docs if d != "DRIVING_LICENCE"]
+    return docs
 
 
-def missing_documents(claim_type, submitted):
+def missing_documents(claim_type, submitted, declarations=None):
     held = set(submitted or [])
-    return [d for d in required_documents(claim_type) if d not in held]
+    return [d for d in required_documents(claim_type, declarations) if d not in held]
 
 
 def _to_date(value):
@@ -313,8 +317,10 @@ def decide(facts, now=None):
     # ---- R2: exclusions (M-6).
     decl = facts.get("declarations") or {}
     cause = str(decl.get("cause") or "").strip().lower()
+    # A parked car had no driver: the licence declaration does not apply.
+    licence_check = not bool(decl.get("car_was_parked"))
     excluded = (
-        not decl.get("driver_had_valid_licence", True)
+        (licence_check and not decl.get("driver_had_valid_licence", True))
         or bool(decl.get("alcohol_involved"))
         or bool(decl.get("commercial_use"))
         or cause in ("mechanical_breakdown", "electrical_breakdown", "wear_and_tear")
@@ -379,7 +385,7 @@ def decide(facts, now=None):
     if conflict:
         d.add_flag("DECLARATION_CONFLICT")
 
-    missing = missing_documents(claim_type, facts.get("documents_submitted"))
+    missing = missing_documents(claim_type, facts.get("documents_submitted"), facts.get("declarations"))
     d.missing_documents = missing
 
     # ---- R3: documents.

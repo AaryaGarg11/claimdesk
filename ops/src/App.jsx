@@ -312,7 +312,11 @@ function Detail({ detail, onChanged }) {
               <dt>Zero-dep</dt><dd>{detail.zero_dep_addon ? "Yes" : "No"}</dd>
               <dt>Garage</dt>
               <dd>
-                {detail.garage ? `${detail.garage.name} (${detail.garage.network ? "cashless" : "reimbursement"})` : "—"}
+                {detail.garage
+                  ? `${detail.garage.name} (${detail.garage.network ? "cashless" : "reimbursement"})`
+                  : detail.garage_name
+                  ? `${detail.garage_name} (not in network list)`
+                  : "—"}
               </dd>
             </dl>
           </div>
@@ -320,7 +324,11 @@ function Detail({ detail, onChanged }) {
             <h3>Customer's words</h3>
             <p className="small">{detail.description || "No description."}</p>
             <dl>
-              <dt>Licence</dt><dd>{detail.declarations.driver_had_valid_licence ? "Valid" : "Not valid"}</dd>
+              {detail.declarations.car_was_parked ? (
+                <><dt>Driver</dt><dd>Car was parked — no driver involved</dd></>
+              ) : (
+                <><dt>Licence</dt><dd>{detail.declarations.driver_had_valid_licence ? "Valid" : "Not valid"}</dd></>
+              )}
               <dt>Alcohol</dt><dd>{detail.declarations.alcohol_involved ? "Involved" : "No"}</dd>
               <dt>Commercial</dt><dd>{detail.declarations.commercial_use ? "Yes" : "No"}</dd>
               <dt>Cause</dt><dd>{detail.declarations.cause}</dd>

@@ -2,6 +2,24 @@ import { useEffect, useMemo, useState } from "react";
 import { api, money, STATUS_LABEL, DOC_LABEL, ALL_DOCS } from "./api";
 
 const STEPS = ["Policy", "Type", "Incident", "Garage", "Documents", "Estimate", "Review"];
+
+// Mirrors engine.REQUIRED_DOCS (the engine remains the source of truth;
+// this only decides what the filing form shows).
+const REQUIRED_DOCS = {
+  accident: ["RC", "DRIVING_LICENCE", "REPAIR_ESTIMATE", "PHOTOS"],
+  theft: ["RC", "DRIVING_LICENCE", "FIR", "BOTH_KEYS"],
+  flood: ["RC", "PHOTOS", "REPAIR_ESTIMATE"],
+  glass: ["RC", "PHOTOS", "REPAIR_ESTIMATE"],
+};
+
+const DOC_HINT = {
+  DRIVING_LICENCE: "The driver's licence. If the car was parked, we don't ask for this.",
+  REPAIR_ESTIMATE: "Ask any garage — network or not — for a written estimate. Send it when you have it.",
+  FIR: "For theft: file at the police station and send us the copy they give you.",
+  BOTH_KEYS: "Both keys prove the car was locked when it was taken.",
+  PHOTOS: "Clear photos of the damage — this is what the claims team looks at first.",
+  RC: "The car's registration certificate.",
+};
 const TYPES = [
   { id: "accident", label: "Accident", hint: "Collision, scrape, hit in a car park" },
   { id: "theft", label: "Theft", hint: "Car or parts stolen" },
@@ -163,6 +181,9 @@ function Filing({ onFiled, onOpenTracked }) {
   const [description, setDescription] = useState("");
   const [garages, setGarages] = useState([]);
   const [garageId, setGarageId] = useState("");
+  const [city, setCity] = useState("");
+  const [garageName, setGarageName] = useState("");
+  const [carParked, setCarParked] = useState(false);
   const [docs, setDocs] = useState({
     RC: true,
     DRIVING_LICENCE: true,
@@ -184,7 +205,16 @@ function Filing({ onFiled, onOpenTracked }) {
     api("/api/garages").then(setGarages).catch(() => {});
   }, []);
 
-  const submittedDocs = useMemo(() => ALL_DOCS.filter((d) => docs[d]), [docs]);
+  // Documents this claim actually asks for: the type's list, minus the
+  // licence when the car was parked (no driver, nothing to check).
+  const shownDocs = useMemo(() => {
+    const base = REQUIRED_DOCS[claimType] || ["RC"];
+    return claimType !== "theft" && carParked
+      ? base.filter((d) => d !== "DRIVING_LICENCE")
+      : base;
+  }, [claimType, carParked]);
+
+  const submittedDocs = useMemo(() => shownDocs.filter((d) => docs[d]), [docs, shownDocs]);
 
   const estimateLines = useMemo(
     () =>
@@ -194,6 +224,15 @@ function Filing({ onFiled, onOpenTracked }) {
     [lines]
   );
 
+  const cities = useMemo(
+    () => [...new Set(garages.map((g) => g.city))],
+    [garages]
+  );
+  const cityGarages = useMemo(
+    () => garages.filter((g) => g.city === city),
+    [garages, city]
+  );
+
   const payload = useMemo(
     () => ({
       policy_no: policy ? policy.policy_no : policyNo,
@@ -201,17 +240,19 @@ function Filing({ onFiled, onOpenTracked }) {
       incident_date: incidentDate,
       reported_at: IST(),
       garage_id: garageId || null,
+      garage_name: garageName.trim() || null,
       description,
       declarations: {
         driver_had_valid_licence: true,
         alcohol_involved: false,
         commercial_use: false,
         cause: claimType === "theft" ? "theft" : claimType === "flood" ? "flood" : "collision",
+        car_was_parked: claimType === "theft" ? null : carParked,
       },
       documents_submitted: submittedDocs,
       estimate: claimType === "theft" || skipEstimate ? [] : estimateLines,
     }),
-    [policy, policyNo, claimType, incidentDate, garageId, description, submittedDocs, skipEstimate, estimateLines]
+    [policy, policyNo, claimType, incidentDate, garageId, garageName, description, carParked, submittedDocs, skipEstimate, estimateLines]
   );
 
   useEffect(() => {
@@ -243,14 +284,37 @@ function Filing({ onFiled, onOpenTracked }) {
     }
   }
 
+  const isTheft = claimType === "theft";
+
+  // Theft has no garage step: a stolen car isn't going to a workshop.
+  function nextStep() {
+    if (step === 2 && isTheft) return 4;
+    return step + 1;
+  }
+  function prevStep() {
+    if (step === 4 && isTheft) return 2;
+    return step - 1;
+  }
+
   function canNext() {
     if (step === 0) return !!policy;
     if (step === 1) return !!claimType;
     if (step === 2) return /^\d{4}-\d{2}-\d{2}$/.test(incidentDate) && description.trim().length >= 5;
-    if (step === 3) return !!garageId;
-    if (step === 4) return !docs.PHOTOS || !!files.PHOTOS;
+    if (step === 3) return isTheft || (!!city && (city === "__other" || !!garageId));
+    // A damage photo is required only when photos belong to this claim type.
+    if (step === 4) return !shownDocs.includes("PHOTOS") || !docs.PHOTOS || !!files.PHOTOS;
     if (step === 5) return true;
     return true;
+  }
+
+  function pickType(t) {
+    setClaimType(t.id);
+    // Different claim types ask for different documents — start clean.
+    setDocs({ RC: true, DRIVING_LICENCE: true, PHOTOS: true, REPAIR_ESTIMATE: false, FIR: false, BOTH_KEYS: false });
+    setFiles({});
+    setCity("");
+    setGarageId("");
+    setGarageName("");
   }
 
   async function submit() {
@@ -331,7 +395,7 @@ function Filing({ onFiled, onOpenTracked }) {
               <button
                 key={t.id}
                 className={"type-card" + (claimType === t.id ? " selected" : "")}
-                onClick={() => setClaimType(t.id)}
+                onClick={() => pickType(t)}
               >
                 <strong>{t.label}</strong>
                 <span>{t.hint}</span>
@@ -361,31 +425,95 @@ function Filing({ onFiled, onOpenTracked }) {
             />
           </label>
           <p className="tiny muted">A few words is enough. We can ask for detail later.</p>
+          {!isTheft && (
+            <div className="field">
+              <span>Was the car being driven when it happened?</span>
+              <div className="row gap">
+                <button
+                  className={"toggle" + (!carParked ? " on" : "")}
+                  onClick={() => setCarParked(false)}
+                >
+                  Yes, someone was driving
+                </button>
+                <button
+                  className={"toggle" + (carParked ? " on" : "")}
+                  onClick={() => setCarParked(true)}
+                >
+                  No, it was parked
+                </button>
+              </div>
+              {carParked && (
+                <p className="tiny muted">
+                  Understood — we won't ask for a driving licence, since nobody was driving.
+                </p>
+              )}
+            </div>
+          )}
         </section>
       )}
 
-      {step === 3 && (
+      {step === 3 && !isTheft && (
         <section>
           <h1>Where will the car be repaired?</h1>
           <p className="lede">Network garages are cashless. Others are reimbursement.</p>
-          <div className="list">
-            {garages.map((g) => (
+          <div className="field">
+            <span>Where did it happen?</span>
+            <div className="row gap wrap">
+              {cities.map((ct) => (
+                <button
+                  key={ct}
+                  className={"toggle" + (city === ct ? " on" : "")}
+                  onClick={() => { setCity(ct); setGarageId(""); setGarageName(""); }}
+                >
+                  {ct}
+                </button>
+              ))}
               <button
-                key={g.garage_id}
-                className={"option" + (garageId === g.garage_id ? " selected" : "")}
-                onClick={() => setGarageId(g.garage_id)}
+                className={"toggle" + (city === "__other" ? " on" : "")}
+                onClick={() => { setCity("__other"); setGarageId(""); }}
               >
-                <div className="row between">
-                  <strong>{g.name}</strong>
-                  <span className={"pill " + (g.network ? "ok" : "warn")}>
-                    {g.network ? "Cashless" : "Reimbursement"}
-                  </span>
-                </div>
-                <span className="muted">{g.city}</span>
+                Somewhere else
               </button>
-            ))}
-            {garages.length === 0 && <div className="muted">Loading garages…</div>}
+            </div>
           </div>
+          {city === "__other" ? (
+            <>
+              <p className="tiny muted">
+                No problem — you can still file. Add the garage's name if you have it; the claim
+                goes to our team to handle repairs manually.
+              </p>
+              <label className="field">
+                <span>Garage name (optional)</span>
+                <input
+                  value={garageName}
+                  placeholder="e.g. Sharma Motors, Indore"
+                  onChange={(e) => setGarageName(e.target.value)}
+                />
+              </label>
+            </>
+          ) : (
+            <div className="list">
+              {cityGarages.map((g) => (
+                <button
+                  key={g.garage_id}
+                  className={"option" + (garageId === g.garage_id ? " selected" : "")}
+                  onClick={() => setGarageId(g.garage_id)}
+                >
+                  <div className="row between">
+                    <strong>{g.name}</strong>
+                    <span className={"pill " + (g.network ? "ok" : "warn")}>
+                      {g.network ? "Cashless" : "Reimbursement"}
+                    </span>
+                  </div>
+                  <span className="muted">{g.city}</span>
+                </button>
+              ))}
+              {city && cityGarages.length === 0 && (
+                <div className="muted">No partner garages here yet — try "Somewhere else".</div>
+              )}
+              {!city && <div className="muted">Pick a city to see garages.</div>}
+            </div>
+          )}
         </section>
       )}
 
@@ -393,14 +521,15 @@ function Filing({ onFiled, onOpenTracked }) {
         <section>
           <h1>Which documents do you have?</h1>
           <p className="lede">
-            Anything you don't have now can be sent later. Photos of the damage are required if you
-            have them — they're what the claims team looks at first.
+            Only what this claim needs. Anything you don't have now can be sent later from the
+            tracker.
           </p>
           <div className="list">
-            {ALL_DOCS.map((d) => (
+            {shownDocs.map((d) => (
               <div className="doc-row" key={d}>
                 <div className="doc-info">
                   <strong>{DOC_LABEL[d]}</strong>
+                  <div className="tiny muted">{DOC_HINT[d]}</div>
                   <div className="tiny muted">
                     {!docs[d]
                       ? "Send later"
@@ -445,7 +574,7 @@ function Filing({ onFiled, onOpenTracked }) {
               </div>
             ))}
           </div>
-          {docs.PHOTOS && !files.PHOTOS && (
+          {shownDocs.includes("PHOTOS") && docs.PHOTOS && !files.PHOTOS && (
             <div className="alert info">
               Add at least one photo of the damage, or switch photos to "send later".
             </div>
@@ -463,7 +592,8 @@ function Filing({ onFiled, onOpenTracked }) {
           ) : (
             <>
               <p className="lede">
-                No estimate yet? That's fine — file anyway, and add it when you have it.
+                Any garage — network or not — can write this estimate for you. No estimate yet?
+                That's fine — file anyway, and add it when you have it.
               </p>
               {!skipEstimate &&
                 lines.map((l, i) => (
@@ -623,16 +753,27 @@ function Filing({ onFiled, onOpenTracked }) {
                 </ul>
               </div>
 
-              {preview.garage && (
+              {(preview.garage || payload.garage_name) && (
                 <div className="card">
-                  <span className={"pill " + (preview.garage.network ? "ok" : "warn")}>
-                    {preview.garage.network ? "Cashless garage" : "Reimbursement garage"}
-                  </span>
-                  <div className="tiny muted">
-                    {preview.garage.network
-                      ? "We settle with the garage directly."
-                      : "You pay the garage and we reimburse you."}
-                  </div>
+                  {preview.garage ? (
+                    <>
+                      <span className={"pill " + (preview.garage.network ? "ok" : "warn")}>
+                        {preview.garage.network ? "Cashless garage" : "Reimbursement garage"}
+                      </span>
+                      <div className="tiny muted">
+                        {preview.garage.network
+                          ? "We settle with the garage directly."
+                          : "You pay the garage and we reimburse you."}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span className="pill warn">Garage not in our network list</span>
+                      <div className="tiny muted">
+                        {payload.garage_name} — our team will coordinate the repairs with you.
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -649,11 +790,11 @@ function Filing({ onFiled, onOpenTracked }) {
       )}
 
       <nav className="wizard-nav">
-        <button className="btn ghost" onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0}>
+        <button className="btn ghost" onClick={() => setStep(Math.max(0, prevStep()))} disabled={step === 0}>
           Back
         </button>
         {step < 6 ? (
-          <button className="btn primary" onClick={() => setStep(step + 1)} disabled={!canNext()}>
+          <button className="btn primary" onClick={() => setStep(nextStep())} disabled={!canNext()}>
             Continue
           </button>
         ) : (
