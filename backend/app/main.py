@@ -3,6 +3,7 @@ import os
 import shutil
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -251,6 +252,24 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
     claim_id = body.claim_id or _next_claim_id(db)
     reported = body.reported_at or timeutil.fmt(now)
     decl = body.declarations
+
+    # The claim type is one of the four products we actually insure.
+    if body.claim_type not in engine.REQUIRED_DOCS:
+        raise HTTPException(status_code=400, detail="Unknown claim type: %s" % body.claim_type)
+
+    # Only real documents can be marked submitted; the upload and mark-received
+    # endpoints already enforce this, so filing must not be the loose door.
+    bad_docs = [d for d in body.documents_submitted if d not in engine.ALL_DOCS]
+    if bad_docs:
+        raise HTTPException(status_code=400, detail="Unknown document code: %s" % ", ".join(bad_docs))
+
+    # Dates must be real dates. A typo like 0000-banana must answer 400,
+    # not crash the engine with a 500.
+    for label, value in (("Incident date", body.incident_date), ("Reported date", reported)):
+        try:
+            datetime.fromisoformat(str(value)[:10])
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="%s must be a real date (YYYY-MM-DD)." % label)
 
     # An incident cannot happen after it is reported. Judged on the claim's
     # own dates (reported_at), never the wall clock, so replays stay pure.
@@ -547,6 +566,19 @@ def change_status(claim_id: str, body: StatusChange, db: Session = Depends(get_d
         )
     if new == c.status:
         raise HTTPException(status_code=400, detail="Claim is already in %s" % new)
+    # A closed claim is closed. Settled, rejected, auto-closed and withdrawn
+    # claims cannot be moved through the generic status endpoint — reopening
+    # settled money or sneaking past the withdraw guards is not a thing.
+    if c.status in ("SETTLED", "REJECTED", "AUTO_CLOSED", "WITHDRAWN"):
+        raise HTTPException(
+            status_code=400,
+            detail="This claim is %s and closed. Its status can no longer change." % c.status.lower(),
+        )
+    if new == "WITHDRAWN":
+        raise HTTPException(
+            status_code=400,
+            detail="Use POST /api/claims/{id}/withdraw to withdraw a claim.",
+        )
     # Money decisions need a number: the approved amount is what the customer
     # is told and what settlement pays. "Approved" with no amount is a lie.
     APPROVAL_STATUSES = ("APPROVED", "FAST_TRACK_APPROVED", "SETTLED")

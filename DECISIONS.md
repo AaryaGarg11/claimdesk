@@ -51,3 +51,5 @@
 16:22: Chose to require approved_amount_inr on every approval status and to refuse negatives at the schema. "Approved" without a number is a message the customer cannot read; the settlement card would silently never exist. The number is what we tell the customer, so it must exist and must not be a debt.
 
 16:25: Chose to block withdrawal after SETTLED, REJECTED and AUTO_CLOSED. Withdrawal is a pre-approval right; un-paying settled money through a side door is not a thing. REJECT_RECOMMENDED stays withdrawable because the claim is still alive.
+
+16:40: Chose to close the four remaining input holes found by attacking the API a second time: unknown claim types, fake document codes, unparseable dates that crashed the engine with a 500, and reopening closed claims through the generic status endpoint. Every refusal answers 400 with a sentence a human can read. Closing also blocks the WITHDRAWN side door: the dedicated withdraw endpoint is the only exit.
