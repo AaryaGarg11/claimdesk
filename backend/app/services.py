@@ -404,8 +404,11 @@ TIER_LABEL = {
 
 def priority_for(claim, now_dt):
     sla = timeutil.sla_block(claim, now_dt)
-    tier = 1 if sla["breached"] else TIER.get(claim.status, 7)
-    if tier == 1:
+    tier = TIER.get(claim.status, 7)
+    if claim.status in timeutil.TERMINAL_STATUSES:
+        reason = "closed — SLA clock stopped"
+    elif sla["breached"]:
+        tier = 1
         reason = "SLA breached: %sh in status" % sla["age_hours"]
     else:
         reason = "%s for %sh" % (TIER_LABEL.get(tier, "queue"), sla["age_hours"])

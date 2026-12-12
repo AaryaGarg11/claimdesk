@@ -48,8 +48,21 @@ SLA_HOURS = {
 }
 AUTO_CLOSE_HOURS = 24 * 7
 
+# Terminal statuses: the story is over, the SLA clock stops. No reminders,
+# no breach, no next-due — a settled claim can never be "late".
+TERMINAL_STATUSES = ("SETTLED", "REJECTED", "AUTO_CLOSED", "WITHDRAWN")
+
 
 def sla_block(claim, now_dt):
+    if claim.status in TERMINAL_STATUSES:
+        return {
+            "reminders_sent": claim.reminders_sent or 0,
+            "last_reminder_at": claim.last_reminder_at,
+            "next_due": None,
+            "auto_close_at": None,
+            "breached": False,
+            "age_hours": round(hours_between(claim.status_updated_at, fmt(now_dt)) or 0, 1),
+        }
     due = add_hours(claim.status_updated_at, SLA_HOURS.get(claim.status, 24))
     auto_close = add_hours(claim.status_updated_at, AUTO_CLOSE_HOURS)
     breached = False
