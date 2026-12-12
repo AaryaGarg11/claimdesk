@@ -164,6 +164,11 @@ function Detail({ detail, onChanged }) {
   const [note, setNote] = useState("");
   const [noteInternal, setNoteInternal] = useState(true);
   const [status, setStatus] = useState(detail.status);
+  const [approvedAmount, setApprovedAmount] = useState(
+    detail.approved_amount_inr === null || detail.approved_amount_inr === undefined
+      ? ""
+      : String(detail.approved_amount_inr)
+  );
   const [reason, setReason] = useState("");
   const [lines, setLines] = useState(
     detail.estimate_lines.map((l) => ({ item: l.item, part_type: l.part_type, amount_inr: l.amount_inr }))
@@ -173,6 +178,11 @@ function Detail({ detail, onChanged }) {
 
   useEffect(() => {
     setStatus(detail.status);
+    setApprovedAmount(
+      detail.approved_amount_inr === null || detail.approved_amount_inr === undefined
+        ? ""
+        : String(detail.approved_amount_inr)
+    );
     setLines(
       detail.estimate_lines.map((l) => ({ item: l.item, part_type: l.part_type, amount_inr: l.amount_inr }))
     );
@@ -198,7 +208,12 @@ function Detail({ detail, onChanged }) {
     act("status", () =>
       api("/api/claims/" + detail.claim_id + "/status", {
         method: "PATCH",
-        body: JSON.stringify({ status, reason: reason || "status changed by ops", actor: ACTOR }),
+        body: JSON.stringify({
+          status,
+          reason: reason || "status changed by ops",
+          actor: ACTOR,
+          approved_amount_inr: approvedAmount === "" ? null : Number(approvedAmount),
+        }),
       })
     );
 
@@ -575,6 +590,16 @@ function Detail({ detail, onChanged }) {
               <option key={s} value={s}>{STATUS_LABEL[s]}</option>
             ))}
           </select>
+          {["APPROVED", "FAST_TRACK_APPROVED", "SETTLED"].includes(status) && (
+            <input
+              type="number"
+              className="reason"
+              style={{ maxWidth: 160 }}
+              placeholder="Approved amount ₹"
+              value={approvedAmount}
+              onChange={(e) => setApprovedAmount(e.target.value)}
+            />
+          )}
           <input
             className="reason"
             placeholder="Reason (goes in the audit trail)"

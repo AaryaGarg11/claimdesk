@@ -442,10 +442,13 @@ def change_status(claim_id: str, body: StatusChange, db: Session = Depends(get_d
     c.status = new
     c.status_updated_at = now
     c.updated_at = now
+    if body.approved_amount_inr is not None:
+        c.approved_amount_inr = int(body.approved_amount_inr)
     db.add(StatusHistory(claim_id=c.id, from_status=old, to_status=new,
                          actor=body.actor, reason=body.reason, changed_at=now))
     services.audit(db, c.id, body.actor, "STATUS_CHANGED",
-                   {"from": old, "to": new, "reason": body.reason}, now)
+                   {"from": old, "to": new, "reason": body.reason,
+                    "approved_amount_inr": c.approved_amount_inr}, now)
     db.commit()
     return services.get_claim(db, c.claim_id)
 

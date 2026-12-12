@@ -44,6 +44,7 @@ class StatusChange(BaseModel):
     status: str
     reason: Optional[str] = None
     actor: str = "ops"
+    approved_amount_inr: Optional[int] = None
 
 
 class ActorOnly(BaseModel):
