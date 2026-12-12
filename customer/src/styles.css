@@ -183,3 +183,11 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #99f6e4; border-c
   gap: 2px;
 }
 .ncb-amount { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.card.settled { border-color: #bbf7d0; background: var(--ok-bg); }
+.upload-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}

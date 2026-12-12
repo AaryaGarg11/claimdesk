@@ -420,7 +420,19 @@ function Detail({ detail, onChanged }) {
             </>
           )}
           <h4>All submitted</h4>
-          <p className="small">{detail.documents_submitted.join(", ") || "None."}</p>
+          {detail.document_details && detail.document_details.length > 0 ? (
+            <div className="doclist">
+              {detail.document_details.map((d, i) => (
+                <div key={i} className="tiny">
+                  <strong>{DOC_LABEL[d.doc_code] || d.doc_code}</strong>
+                  {d.file_name ? ` — ${d.file_name}` : ""}
+                  <span className="muted"> · {d.added_by} · {d.submitted_at}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="small">None.</p>
+          )}
         </div>
       )}
 

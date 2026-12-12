@@ -1,15 +1,19 @@
 import json
 import os
+import shutil
 import threading
 import time
+from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from . import engine, services, timeutil
 from .config import API_PORT, CUSTOMER_URL, OPS_URL
+
+UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads"
 from .db import Base, SessionLocal, engine as db_engine, get_db
 from .models import (
     AuditLog,
@@ -394,6 +398,72 @@ def claim_detail(claim_id: str, db: Session = Depends(get_db)):
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
     return c
+
+
+@app.get("/api/my/claims")
+def my_claims(policy_no: str = "", reg_no: str = "", db: Session = Depends(get_db)):
+    """Customer-facing list: every claim on one policy, friendliest fields only."""
+    p = _resolve_policy(db, policy_no, reg_no)
+    if not p:
+        raise HTTPException(status_code=404, detail="No policy matches those details.")
+    rows = (
+        db.query(Claim)
+        .filter(Claim.policy_id == p.id)
+        .order_by(Claim.id.desc())
+        .all()
+    )
+    return [
+        {
+            "claim_id": c.claim_id,
+            "claim_type": c.claim_type,
+            "incident_date": c.incident_date,
+            "status": c.status,
+            "estimated_payable_inr": c.estimated_payable_inr,
+            "approved_amount_inr": c.approved_amount_inr,
+            "created_at": c.created_at,
+        }
+        for c in rows
+    ]
+
+
+@app.post("/api/claims/{claim_id}/upload-document")
+async def upload_document(
+    claim_id: str,
+    doc_code: str = Form(...),
+    actor: str = Form("customer"),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Real upload for a missing document. Saves the file, then re-triages."""
+    c = services._claim_row(db, claim_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    code = doc_code.strip().upper()
+    if code not in engine.ALL_DOCS:
+        raise HTTPException(status_code=400, detail="Unknown document: %s" % doc_code)
+    existing = (
+        db.query(ClaimDocument)
+        .filter(ClaimDocument.claim_id == c.id, ClaimDocument.doc_code == code)
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=400, detail="%s is already on this claim." % code)
+
+    original = file.filename or "upload"
+    safe = "".join(ch for ch in original if ch.isalnum() or ch in "._-")[:80] or "upload"
+    suffix = Path(safe).suffix
+    dest = UPLOAD_DIR / ("%s_%s%s" % (c.claim_id.replace("/", "-"), code, suffix))
+    UPLOAD_DIR.mkdir(exist_ok=True)
+    with open(dest, "wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    now = timeutil.fmt(timeutil.now_naive())
+    db.add(ClaimDocument(claim_id=c.id, doc_code=code, file_name=safe,
+                         submitted_at=now, added_by=actor))
+    db.flush()
+    _retriage(db, c, actor, now, "document uploaded: %s (%s)" % (code, safe))
+    db.commit()
+    return services.get_claim(db, c.claim_id)
 
 
 @app.get("/api/claims/{claim_id}/outbox")

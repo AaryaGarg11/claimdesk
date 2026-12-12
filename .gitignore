@@ -248,3 +248,5 @@ __pycache__/
 
 # never ignore the seed data, it is what reset reads
 !data/
+# uploaded claim documents stay on this machine
+backend/uploads/

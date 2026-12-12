@@ -1,10 +1,11 @@
 export const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 export async function api(path, opts = {}) {
-  const res = await fetch(API + path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  const headers = {};
+  if (!(opts.body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(API + path, { headers, ...opts });
   const text = await res.text();
   let body = null;
   try {

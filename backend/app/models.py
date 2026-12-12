@@ -93,6 +93,7 @@ class ClaimDocument(Base):
     id = Column(Integer, primary_key=True)
     claim_id = Column(Integer, ForeignKey("claims.id"), nullable=False)
     doc_code = Column(String, nullable=False)
+    file_name = Column(String, nullable=True)
     submitted_at = Column(String)
     added_by = Column(String, default="customer")
 

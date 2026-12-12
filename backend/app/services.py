@@ -113,6 +113,24 @@ def get_documents(db, claim_pk):
     return [r.doc_code for r in rows]
 
 
+def get_document_details(db, claim_pk):
+    rows = (
+        db.query(ClaimDocument)
+        .filter(ClaimDocument.claim_id == claim_pk)
+        .order_by(ClaimDocument.id)
+        .all()
+    )
+    return [
+        {
+            "doc_code": r.doc_code,
+            "file_name": r.file_name,
+            "submitted_at": r.submitted_at,
+            "added_by": r.added_by,
+        }
+        for r in rows
+    ]
+
+
 def build_facts(
     db,
     policy,
@@ -299,6 +317,7 @@ def get_claim(db, claim_id, now_dt=None):
         "flags": get_flags_plain(db, c.id),
         "flag_details": get_flags(db, c.id),
         "documents_submitted": get_documents(db, c.id),
+        "document_details": get_document_details(db, c.id),
         "documents_required": engine.required_documents(c.claim_type),
         "documents_missing": engine.missing_documents(c.claim_type, get_documents(db, c.id)),
         "estimate_lines": get_estimate_lines(db, c.id),

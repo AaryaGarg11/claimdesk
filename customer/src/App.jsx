@@ -19,32 +19,122 @@ const IST = () => {
 
 export default function App() {
   const [claimId, setClaimId] = useState(() => localStorage.getItem("claimdesk.claim"));
-  if (claimId) {
+  const [view, setView] = useState(() => (localStorage.getItem("claimdesk.claim") ? "tracker" : "home"));
+
+  if (view === "tracker" && claimId) {
     return (
       <Shell>
         <Tracker
           claimId={claimId}
+          onHome={() => setView("home")}
           onNew={() => {
             localStorage.removeItem("claimdesk.claim");
             setClaimId(null);
+            setView("file");
           }}
+        />
+      </Shell>
+    );
+  }
+  if (view === "file") {
+    return (
+      <Shell>
+        <Filing
+          onFiled={(id) => {
+            localStorage.setItem("claimdesk.claim", id);
+            setClaimId(id);
+            setView("tracker");
+          }}
+          onOpenTracked={() => setView("home")}
         />
       </Shell>
     );
   }
   return (
     <Shell>
-      <Filing
-        onFiled={(id) => {
+      <Home
+        onOpen={(id) => {
           localStorage.setItem("claimdesk.claim", id);
           setClaimId(id);
+          setView("tracker");
         }}
-        onOpenTracked={() => {
-          const existing = localStorage.getItem("claimdesk.claim");
-          if (existing) setClaimId(existing);
-        }}
+        onFile={() => setView("file")}
       />
     </Shell>
+  );
+}
+
+/* ------------------------------------------------------------------ home */
+
+function Home({ onOpen, onFile }) {
+  const [policyNo, setPolicyNo] = useState(() => localStorage.getItem("claimdesk.policy") || "");
+  const [claims, setClaims] = useState(null);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function load(no) {
+    if (!no.trim()) return;
+    setLoading(true);
+    setErr("");
+    try {
+      const rows = await api("/api/my/claims?policy_no=" + encodeURIComponent(no.trim()));
+      setClaims(rows);
+      localStorage.setItem("claimdesk.policy", no.trim().toUpperCase());
+    } catch (e) {
+      setClaims([]);
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    const saved = localStorage.getItem("claimdesk.policy");
+    if (saved) load(saved);
+  }, []);
+
+  return (
+    <main className="app-body">
+      <h1>My claims</h1>
+      <p className="lede">Every claim on your policy, in one place.</p>
+      <label className="field">
+        <span>Policy number</span>
+        <input
+          value={policyNo}
+          placeholder="MP-1006"
+          onChange={(e) => setPolicyNo(e.target.value.toUpperCase())}
+        />
+      </label>
+      <button className="btn primary" onClick={() => load(policyNo)} disabled={!policyNo.trim()}>
+        {loading ? "Looking…" : "Show my claims"}
+      </button>
+      {err && <div className="alert error">{err}</div>}
+      {claims && claims.length === 0 && !err && (
+        <div className="card">
+          <strong>No claims yet</strong>
+          <p className="tiny muted">When you file one, it appears here with its live status.</p>
+        </div>
+      )}
+      {claims && claims.length > 0 && (
+        <div className="list">
+          {claims.map((c) => (
+            <button key={c.claim_id} className="option" onClick={() => onOpen(c.claim_id)}>
+              <div className="row between">
+                <strong>{c.claim_id}</strong>
+                <span className={"pill status " + (c.status || "").toLowerCase()}>
+                  {STATUS_LABEL[c.status] || c.status}
+                </span>
+              </div>
+              <div className="tiny muted">
+                {c.claim_type} · {c.incident_date}
+                {c.approved_amount_inr != null ? " · approved " + money(c.approved_amount_inr) : ""}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+      <button className="btn ghost" onClick={onFile}>File a new claim</button>
+    </main>
   );
 }
 
@@ -518,7 +608,7 @@ function Filing({ onFiled, onOpenTracked }) {
           </button>
         ) : (
           <button className="btn ghost" onClick={() => onOpenTracked()}>
-            My claim
+            My claims
           </button>
         )}
       </nav>
@@ -552,7 +642,7 @@ const NEXT_TEXT = {
   WITHDRAWN: "You withdrew this claim. Your no-claim bonus is preserved.",
 };
 
-function Tracker({ claimId, onNew }) {
+function Tracker({ claimId, onHome, onNew }) {
   const [claim, setClaim] = useState(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
@@ -578,13 +668,14 @@ function Tracker({ claimId, onNew }) {
     return () => clearInterval(t);
   }, [claimId]);
 
-  async function sendDoc(doc) {
+  async function sendDoc(doc, file) {
     setSending(doc);
     try {
-      await api("/api/claims/" + claimId + "/documents", {
-        method: "POST",
-        body: JSON.stringify({ doc_code: doc, actor: "customer" }),
-      });
+      const fd = new FormData();
+      fd.append("doc_code", doc);
+      fd.append("actor", "customer");
+      fd.append("file", file);
+      await api("/api/claims/" + claimId + "/upload-document", { method: "POST", body: fd });
       await load(true);
     } catch (e) {
       setErr(e.message);
@@ -636,6 +727,9 @@ function Tracker({ claimId, onNew }) {
 
   return (
     <main className="app-body">
+      <p className="tiny">
+        <a href="#" onClick={(e) => { e.preventDefault(); onHome(); }}>← My claims</a>
+      </p>
       <div className="row between">
         <div>
           <div className="tiny muted">Claim</div>
@@ -664,6 +758,16 @@ function Tracker({ claimId, onNew }) {
         )}
       </div>
 
+      {claim.status === "SETTLED" && claim.approved_amount_inr != null && (
+        <div className="card settled">
+          <div className="tiny muted">Claim settled</div>
+          <div className="big">{money(claim.approved_amount_inr)}</div>
+          <div className="tiny muted">
+            Paid on {claim.status_updated_at}. Nothing more to do — this claim is closed.
+          </div>
+        </div>
+      )}
+
       <div className="card">
         <strong>What's happening</strong>
         <p className="tiny">{NEXT_TEXT[claim.status] || "We're working on it."}</p>
@@ -677,6 +781,7 @@ function Tracker({ claimId, onNew }) {
       {claim.documents_missing && claim.documents_missing.length > 0 && !closed && (
         <div className="card">
           <strong>What we need from you</strong>
+          <p className="tiny muted">Take a photo or attach the file. It goes straight onto the claim.</p>
           <div className="list">
             {claim.documents_missing.map((d) => (
               <div className="doc-row" key={d}>
@@ -684,9 +789,20 @@ function Tracker({ claimId, onNew }) {
                   <strong>{DOC_LABEL[d] || d}</strong>
                   <div className="tiny muted">Not received yet</div>
                 </div>
-                <button className="btn ghost small" disabled={sending === d} onClick={() => sendDoc(d)}>
-                  {sending === d ? "Sending…" : "I've sent it"}
-                </button>
+                <label className="btn ghost small upload-btn">
+                  {sending === d ? "Uploading…" : "Upload"}
+                  <input
+                    type="file"
+                    accept="image/*,.pdf"
+                    hidden
+                    disabled={sending === d}
+                    onChange={(e) => {
+                      const f = e.target.files && e.target.files[0];
+                      if (f) sendDoc(d, f);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
               </div>
             ))}
           </div>
