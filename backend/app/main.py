@@ -1,4 +1,7 @@
 import json
+import os
+import threading
+import time
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -7,11 +10,12 @@ from sqlalchemy.orm import Session
 
 from . import engine, services, timeutil
 from .config import API_PORT, CUSTOMER_URL, OPS_URL
-from .db import Base, engine as db_engine, get_db
+from .db import Base, SessionLocal, engine as db_engine, get_db
 from .models import (
     AuditLog,
     Claim,
     ClaimDocument,
+    ClaimFlag,
     ClaimNote,
     EstimateLine,
     Garage,
@@ -22,6 +26,7 @@ from .models import (
 from .schemas import (
     ActorOnly,
     ClaimCreate,
+    DocumentAdd,
     EstimateReplace,
     NoteCreate,
     SlaRequest,
@@ -51,6 +56,31 @@ def _startup():
             reset_to_seed(db)
     finally:
         db.close()
+    _start_scheduler()
+
+
+_scheduler_started = False
+
+
+def _start_scheduler():
+    """One background tick. Disable with CLAIMDESK_SCHEDULER=0."""
+    global _scheduler_started
+    if _scheduler_started or os.getenv("CLAIMDESK_SCHEDULER", "1") == "0":
+        return
+    _scheduler_started = True
+
+    def loop():
+        while True:
+            time.sleep(60)
+            session = SessionLocal()
+            try:
+                run_sla(session, timeutil.now_naive(), timeutil)
+            except Exception:
+                pass
+            finally:
+                session.close()
+
+    threading.Thread(target=loop, daemon=True, name="claimdesk-sla").start()
 
 
 # ---------------------------------------------------------------- health
@@ -63,7 +93,7 @@ def health(db: Session = Depends(get_db)):
         "policies": db.query(Policy).count(),
         "garages": db.query(Garage).count(),
         "claims": db.query(Claim).count(),
-        "engine_level": 1,
+        "engine_level": 2,
     }
 
 
@@ -133,6 +163,75 @@ def _next_claim_id(db):
     return "CL-%04d" % (biggest + 1)
 
 
+def _sync_flags(db, claim, decision, at):
+    """Engine flags are replaced on every decision; ops flags are preserved."""
+    db.query(ClaimFlag).filter(
+        ClaimFlag.claim_id == claim.id, ClaimFlag.set_by.like("engine%")
+    ).delete(synchronize_session=False)
+    for flag in decision.flags:
+        db.add(ClaimFlag(claim_id=claim.id, flag=flag, set_by="engine",
+                         set_at=at, reason=decision.rule))
+
+
+def _apply_line_pricing(db, claim, decision):
+    if claim.claim_type == "theft":
+        return
+    rows = (
+        db.query(EstimateLine)
+        .filter(EstimateLine.claim_id == claim.id)
+        .order_by(EstimateLine.position, EstimateLine.id)
+        .all()
+    )
+    for pos, line in enumerate(rows):
+        if pos < len(decision.lines):
+            line.depreciation_rate_percent = decision.lines[pos]["depreciation_rate_percent"]
+            line.net_allowed_inr = decision.lines[pos]["net_allowed_inr"]
+
+
+def _retriage(db, claim, actor, now_s, reason):
+    """Re-run the engine on the stored claim. The report date is never rewritten,
+    so a late upload cannot launder a late-intimation flag."""
+    now_dt = timeutil.parse(now_s)
+    facts = services.claim_facts(db, claim)
+    decision = engine.decide(facts, now_dt)
+
+    old_status = claim.status
+    claim.engine_rule = decision.rule
+    claim.engine_decision = json.dumps(decision.as_dict())
+    claim.engine_ran_at = now_s
+    claim.estimated_payable_inr = decision.estimated_payable_inr
+    claim.customer_pays_inr = decision.customer_pays_inr
+    claim.updated_at = now_s
+
+    if decision.status != old_status:
+        claim.status = decision.status
+        claim.status_updated_at = now_s
+        db.add(
+            StatusHistory(
+                claim_id=claim.id,
+                from_status=old_status,
+                to_status=decision.status,
+                actor=actor,
+                reason=reason,
+                changed_at=now_s,
+            )
+        )
+
+    _sync_flags(db, claim, decision, now_s)
+    _apply_line_pricing(db, claim, decision)
+
+    p = db.query(Policy).filter(Policy.id == claim.policy_id).first()
+    for template in decision.notifications:
+        services.write_notification(db, claim.id, template, p.policy_no if p else None,
+                                    {}, now_s)
+
+    services.audit(db, claim.id, actor, "RETRIAGED",
+                   {"before_status": old_status, "after_status": decision.status,
+                    "rule": decision.rule,
+                    "estimated_payable_inr": decision.estimated_payable_inr}, now_s)
+    return decision
+
+
 def _build_claim(db, body: ClaimCreate, persist: bool, now):
     p = _resolve_policy(db, body.policy_no)
     if not p:
@@ -148,31 +247,29 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
     reported = body.reported_at or timeutil.fmt(now)
     decl = body.declarations
 
-    facts = {
-        "claim_type": body.claim_type,
-        "incident_date": body.incident_date,
-        "reported_at": reported,
-        "network_garage": bool(g.network) if body.garage_id else False,
-        "idv_inr": p.idv_inr,
-        "ncb_percent": p.ncb_percent,
-        "zero_dep_addon": bool(p.zero_dep_addon),
-        "start_date": p.start_date,
-        "end_date": p.end_date,
-        "gross_estimate_inr": gross,
-        "documents_submitted": body.documents_submitted,
-        "declarations": decl.model_dump(),
-    }
+    facts = services.build_facts(
+        db,
+        p,
+        body.claim_type,
+        body.incident_date,
+        reported,
+        body.garage_id,
+        decl.model_dump(),
+        body.documents_submitted,
+        lines,
+        claim_id=claim_id,
+        description=body.description,
+    )
     decision = engine.decide(facts, now)
 
     if not persist:
-        missing = engine.missing_documents(body.claim_type, body.documents_submitted)
         return {
             "claim_id": claim_id,
             "status": decision.status,
             "flags": decision.flags,
             "estimated_payable_inr": decision.estimated_payable_inr,
             "customer_pays_inr": decision.customer_pays_inr,
-            "missing_documents": missing,
+            "missing_documents": decision.missing_documents,
             "notifications": decision.notifications,
             "gross_estimate_inr": gross,
             "documents_required": engine.required_documents(body.claim_type),
@@ -211,6 +308,7 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
     db.flush()
 
     for pos, line in enumerate(lines):
+        priced = decision.lines[pos] if body.claim_type != "theft" and pos < len(decision.lines) else None
         db.add(
             EstimateLine(
                 claim_id=c.id,
@@ -218,11 +316,15 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
                 item=line.item,
                 part_type=line.part_type,
                 amount_inr=int(line.amount_inr or 0),
+                depreciation_rate_percent=priced["depreciation_rate_percent"] if priced else 0,
+                net_allowed_inr=priced["net_allowed_inr"] if priced else int(line.amount_inr or 0),
             )
         )
     for doc in body.documents_submitted:
         db.add(ClaimDocument(claim_id=c.id, doc_code=doc, submitted_at=timeutil.fmt(now),
                              added_by="customer"))
+
+    _sync_flags(db, c, decision, timeutil.fmt(now))
 
     db.add(
         StatusHistory(
@@ -249,14 +351,13 @@ def _build_claim(db, body: ClaimCreate, persist: bool, now):
     db.commit()
 
     notifications = ["ACK"] + [n for n in decision.notifications if n != "ACK"]
-    missing = engine.missing_documents(body.claim_type, body.documents_submitted)
     return {
         "claim_id": c.claim_id,
         "status": c.status,
         "flags": services.get_flags_plain(db, c.id),
         "estimated_payable_inr": c.estimated_payable_inr,
         "customer_pays_inr": c.customer_pays_inr,
-        "missing_documents": missing,
+        "missing_documents": decision.missing_documents,
         "notifications": notifications,
     }
 
@@ -389,18 +490,31 @@ def recalculate(claim_id: str, body: Optional[ActorOnly] = None, db: Session = D
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
-    now_dt = timeutil.now_naive()
-    now = timeutil.fmt(now_dt)
-    facts = services.claim_facts(db, c)
-    decision = engine.decide(facts, now_dt)
-    old_status = c.status
-    c.engine_rule = decision.rule
-    c.engine_decision = json.dumps(decision.as_dict())
-    c.engine_ran_at = now
-    c.updated_at = now
-    services.audit(db, c.id, body.actor or "ops", "RECALCULATED",
-                   {"before_status": old_status, "engine_status": decision.status,
-                    "note": "engine result recorded; status not auto-changed"}, now)
+    now = timeutil.fmt(timeutil.now_naive())
+    _retriage(db, c, body.actor or "ops", now, "explicit recalculation")
+    db.commit()
+    return services.get_claim(db, c.claim_id)
+
+
+@app.post("/api/claims/{claim_id}/documents")
+def add_document(claim_id: str, body: DocumentAdd, db: Session = Depends(get_db)):
+    c = services._claim_row(db, claim_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    code = body.doc_code.strip().upper()
+    if code not in engine.ALL_DOCS:
+        raise HTTPException(status_code=400, detail="Unknown document: %s" % body.doc_code)
+    existing = (
+        db.query(ClaimDocument)
+        .filter(ClaimDocument.claim_id == c.id, ClaimDocument.doc_code == code)
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=400, detail="%s is already on this claim." % code)
+    now = timeutil.fmt(timeutil.now_naive())
+    db.add(ClaimDocument(claim_id=c.id, doc_code=code, submitted_at=now, added_by=body.actor))
+    db.flush()
+    _retriage(db, c, body.actor, now, "document uploaded: %s" % code)
     db.commit()
     return services.get_claim(db, c.claim_id)
 

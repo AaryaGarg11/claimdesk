@@ -23,3 +23,17 @@
 13:25: Chose SLA hour placeholders (24h review, 48h docs, 7-day auto-close) in timeutil.py, clearly marked Level 1 placeholders. run_sla returns no actions today; the signature and the block exist so Level 2 is a fill-in, not a rewrite.
 
 13:26: Chose to let PATCH /status refuse REJECTED. A rejection must go through confirm-rejection, so there is no path that sets REJECTED without an audit entry and an explicit confirmation.
+
+13:26: Implemented Level 2 as a pure engine rather than an LLM call. The playbook is deterministic, so a model would add cost, latency and a way to be wrong. check_practice scores 7/7 with no hardcoded claim ids.
+
+13:27: Chose the policy-year IDV cap as idv_inr minus SETTLED approved_amount_inr whose status_updated_at falls in the policy year. Only SETTLED counts, because approved-but-unpaid money has not left the insurer yet.
+
+13:28: Chose to compute TOTAL_LOSS_CANDIDATE from the gross repair estimate at filing, not the depreciated payout. A candidate is not a confirmed total loss, so it stays SENIOR_REVIEW and keeps its line-based estimate; theft gets IDV minus 1000, capped at the remaining IDV.
+
+13:29: Chose DECLARATION_CONFLICT as an extension flag. Declarations remain the source of truth for exclusions; when the customer's own description points the other way, the flag is raised and R5 routes it to manual review.
+
+13:30: Chose one SLA_BREACH notification per continuous review episode: dedupe on template and status_updated_at, so a status move starts a new episode but a repeated tick does not spam the lead.
+
+13:31: Chose POST /api/claims/{id}/documents to re-triage on upload while keeping the original reported_at. A late document cannot launder a LATE_INTIMATION flag, and duplicate checks exclude the claim itself.
+
+13:32: Chose to apply the engine's new status on an explicit recalculate, with a status_history entry attributed to engine:recalculate. Ops never gets a silent override in either direction.

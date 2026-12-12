@@ -581,13 +581,9 @@ function Tracker({ claimId, onNew }) {
   async function sendDoc(doc) {
     setSending(doc);
     try {
-      await api("/api/claims/" + claimId + "/notes", {
+      await api("/api/claims/" + claimId + "/documents", {
         method: "POST",
-        body: JSON.stringify({
-          body: "Customer says they have sent: " + (DOC_LABEL[doc] || doc),
-          actor: "customer",
-          is_internal: false,
-        }),
+        body: JSON.stringify({ doc_code: doc, actor: "customer" }),
       });
       await load(true);
     } catch (e) {

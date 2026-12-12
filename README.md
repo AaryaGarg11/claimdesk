@@ -2,7 +2,7 @@
 
 An AI-led motor-insurance claims product, built for the ACKO buildathon. A customer files a motor claim in a mobile flow; an ops team triages it from a desktop worklist. One backend, one database, two separate apps.
 
-> **Level 1 is what ships today.** The rules engine is a documented seam, not an implementation: it returns `null` for money and no flags. "Estimated payout" therefore shows an em dash until Level 2 lands. Nothing is hardcoded to pass a test.
+> **Levels 1 and 2 are implemented.** Filing is triaged the moment it is submitted by a deterministic rules engine: documents, depreciation, zero-dep, deductible, the policy-year IDV cap, flags, R1–R8, notifications and the SLA job. `python check_practice.py http://localhost:8000` scores **7/7**. No LLM is called anywhere in the product.
 
 ---
 
@@ -68,19 +68,23 @@ No Docker, no migrations, no auth, no TypeScript, no CSS framework, no state lib
 
 ---
 
-## What works (Level 1)
+## What works (Levels 1 and 2)
 
 - Three services on their own ports, one shared SQLite database (WAL).
 - 8-step mobile filing flow: policy lookup → type → incident → garage → documents → estimate (skippable) → **Review** → submit.
-- Review calls the preview endpoint and shows the estimated-payout framing, missing documents, deductible and NCB risk. Theft shows IDV-based settlement and no parts table.
-- Tracker survives refresh without login (claim id in `localStorage`), polls the API, shows status timeline, what we need, what happens next, and messages sent.
-- Ops worklist with computed priority and a reason per row, above a filterable queue. Detail with policy/vehicle, documents (missing prominent), estimate editor, decision card, status history, audit trail, notes, outbox and SLA block.
+- Review calls `POST /api/claims/preview`, which runs the engine and writes nothing. The customer sees the estimated payout, per-line depreciation, missing documents, deductible and NCB risk before committing.
+- Deterministic triage on submit: B1 documents, M-4 depreciation by part and vehicle age, M-5 zero-dep (first 2 approved claims per policy year), ₹1,000 deductible, policy-year IDV cap from settled `approved_amount_inr`, theft at IDV − ₹1,000, B2 flags, R1–R8 first-match, B4 outbox.
+- Declaration conflicts: structured declarations are the truth; if the description contradicts them, `DECLARATION_CONFLICT` is raised and the claim goes to manual review.
+- Uploading a missing document re-runs triage on the same report date; the claim itself is excluded from duplicate checks.
+- SLA job (`S1` reminders, `S2` auto-close, `S3` breach) on a 60-second tick and on demand with an injected `now`. One breach alert per continuous review episode.
+- Tracker survives refresh without login, polls the API, shows status timeline, what we need, what happens next, and messages sent.
+- Ops worklist with computed priority and a reason per row, above a filterable queue. Detail with policy/vehicle, documents (missing prominent, can mark received), estimate editor, decision card, status history, audit trail, notes, outbox and SLA block.
 - Every status change and note is audited with actor, reason and time. Rejections require a distinct confirm action before any message is sent.
 - `POST /api/admin/reset` restores the seed; `scripts/smoke.py` proves file → queue → audit → reset.
 
-### What Level 2 fills in
+### Level 3 seam
 
-`backend/app/engine.py` has the input/output contract and the required-documents table (`B1`). `backend/app/sla.py` has `run_sla(db, now)` as a pure seam. `backend/app/services.py` is written as discrete tool-shaped functions (`get_policy`, `get_claim`, `calc_payout`, `get_flags`, `draft_customer_message`) so a Level 3 agent becomes wiring, not a rewrite.
+`backend/app/services.py` is written as discrete tool-shaped functions (`get_policy`, `get_claim`, `calc_payout`, `get_flags`, `draft_customer_message`) so an agent becomes wiring, not a rewrite. The engine and SLA job stay pure and clock-free.
 
 ---
 
@@ -100,7 +104,8 @@ All request and response bodies are JSON. Times are IST, naive, ISO-8601 without
 | PATCH | `/api/claims/{id}/status` | `{status, reason, actor}` |
 | POST | `/api/claims/{id}/notes` | `{body, actor, is_internal}` |
 | PUT | `/api/claims/{id}/estimate` | `{lines[], actor}` — does not auto-recalculate |
-| POST | `/api/claims/{id}/recalculate` | record a fresh engine decision |
+| POST | `/api/claims/{id}/recalculate` | re-run triage and record a fresh decision |
+| POST | `/api/claims/{id}/documents` | `{doc_code, actor}` — upload a document and re-triage |
 | POST | `/api/claims/{id}/confirm-rejection` | `{actor, reason}` → sends rejection |
 | POST | `/api/claims/{id}/withdraw` | `{actor, reason}` → NCB preserved |
 | GET | `/api/claims/{id}/outbox` | messages for a claim |
@@ -147,6 +152,14 @@ curl -X PATCH http://localhost:8000/api/claims/DEMO-1/status `
   -d '{"status":"MANUAL_REVIEW","reason":"estimate looks low","actor":"ops:Ritu"}'
 ```
 
+**Upload a missing document (re-triages the claim)**
+
+```powershell
+curl -X POST http://localhost:8000/api/claims/DEMO-1/documents `
+  -H "Content-Type: application/json" `
+  -d '{"doc_code":"REPAIR_ESTIMATE","actor":"customer"}'
+```
+
 **Add a note**
 
 ```powershell
@@ -167,11 +180,11 @@ curl -X POST http://localhost:8000/api/admin/run-sla `
 
 ## Demo path (2 minutes)
 
-1. Open `http://localhost:3000`. Use policy `MP-1001`, registration `KA05MH1234` (or press "Find my policy" with either filled).
-2. Accident → date → pick a **cashless** garage → leave the estimate blank → Review. Note the wording: *estimated*, never a promise.
-3. Submit. The tracker opens with status `Submitted` and the ACK in messages.
-4. Open `http://localhost:3001`. The new claim sits in the queue; `CL-0116` (theft, `SENIOR_REVIEW`) tops the worklist.
-5. Open your claim, add a note, change status to `MANUAL_REVIEW` with a reason. Refresh the customer tab — the timeline moves.
+1. Open `http://localhost:3000`. Use policy `MP-1006`, registration `KA-03-LM-4321`.
+2. Accident → date `2026-12-01` → pick `G-01` (cashless) → add three lines: rear bumper `7000` plastic, paint `3000` paint, labour `2000` labour. On Review the estimated payout is **₹6,750**, line by line, with the deductible shown. Wording is *estimated*, never a promise.
+3. Submit. Status is `FAST_TRACK_APPROVED`, and the outbox has `ACK` then `APPROVED`.
+4. Open `http://localhost:3001`. `CL-0116` (theft, `SENIOR_REVIEW`) tops the worklist with its reason.
+5. Open your new claim, add a note, change status with a reason. Refresh the customer tab — the timeline moves.
 6. `python scripts/smoke.py` proves file → queue → audit → reset.
 
 ---
@@ -183,7 +196,7 @@ python scripts/smoke.py
 python check_practice.py http://localhost:8000
 ```
 
-`check_practice.py` grades the Level 2 rules engine. At Level 1 it is expected to score `0/7`: the engine is a stub. What matters today is that it **runs without error** and that every endpoint it touches responds.
+`check_practice.py` grades the Level 2 rules engine. It scores **7/7** on the practice claims after a reset; the hidden claims use the same rules, never hardcoded answers.
 
 ---
 
@@ -193,8 +206,8 @@ python check_practice.py http://localhost:8000
 backend/app/
   main.py        routes, wiring, the one filing path
   services.py    tool-shaped service layer (Level 3 seam)
-  engine.py      decision contract + B1 required docs (Level 2 seam)
-  sla.py         run_sla(now) pure seam
+  engine.py      deterministic rules engine: depreciation, IDV cap, flags, R1–R8
+  sla.py         run_sla(now): reminders, auto-close, one breach per episode
   models.py      SQLAlchemy tables
   schemas.py     Pydantic contracts (written before ORM)
   seed.py        exact reset with original ids

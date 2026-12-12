@@ -237,6 +237,14 @@ function Detail({ detail, onChanged }) {
       });
     });
 
+  const markDoc = (doc) =>
+    act("doc-" + doc, () =>
+      api("/api/claims/" + detail.claim_id + "/documents", {
+        method: "POST",
+        body: JSON.stringify({ doc_code: doc, actor: ACTOR }),
+      })
+    );
+
   const gross = lines.reduce((s, l) => s + Number(l.amount_inr || 0), 0);
 
   return (
@@ -376,6 +384,26 @@ function Detail({ detail, onChanged }) {
               </span>
             ))}
           </div>
+          {detail.documents_required.filter((d) => !detail.documents_submitted.includes(d)).length > 0 && (
+            <>
+              <h4>Mark received</h4>
+              <div className="row gap">
+                {detail.documents_required
+                  .filter((d) => !detail.documents_submitted.includes(d))
+                  .map((d) => (
+                    <button
+                      key={d}
+                      className="btn ghost small"
+                      disabled={busy === "doc-" + d}
+                      onClick={() => markDoc(d)}
+                    >
+                      {busy === "doc-" + d ? "Saving…" : DOC_LABEL[d] || d}
+                    </button>
+                  ))}
+              </div>
+              <p className="tiny muted">Uploading a document re-runs triage on the same report date.</p>
+            </>
+          )}
           <h4>All submitted</h4>
           <p className="small">{detail.documents_submitted.join(", ") || "None."}</p>
         </div>

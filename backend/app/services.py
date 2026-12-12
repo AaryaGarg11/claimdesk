@@ -113,29 +113,103 @@ def get_documents(db, claim_pk):
     return [r.doc_code for r in rows]
 
 
+def build_facts(
+    db,
+    policy,
+    claim_type,
+    incident_date,
+    reported_at,
+    garage_id,
+    declarations,
+    documents_submitted,
+    lines,
+    claim_pk=None,
+    claim_id=None,
+    description="",
+):
+    """Everything the engine needs, assembled once. No clock, no IO after this."""
+    g = db.query(Garage).filter(Garage.garage_id == garage_id).first() if garage_id else None
+    others = db.query(Claim).filter(Claim.policy_id == policy.id)
+    if claim_pk is not None:
+        others = others.filter(Claim.id != claim_pk)
+    others = others.all()
+
+    approved_this_year = 0
+    paid_this_year = 0
+    for o in others:
+        if policy.start_date and policy.end_date and o.incident_date:
+            start = str(policy.start_date)[:10]
+            end = str(policy.end_date)[:10]
+            # IDV is a policy-year cap: settled money in this policy year counts.
+            settled_at = str(o.status_updated_at)[:10] if o.status_updated_at else ""
+            if o.status == "SETTLED" and settled_at and start <= settled_at <= end:
+                paid_this_year += int(o.approved_amount_inr or 0)
+            # Zero-dep looks at approvals in the year, not only settlements.
+            inc = str(o.incident_date)[:10]
+            if o.status in engine.APPROVED_STATUSES and start <= inc <= end:
+                approved_this_year += 1
+
+    idv = int(policy.idv_inr or 0)
+
+    return {
+        "claim_id": claim_id,
+        "policy": {
+            "idv_inr": policy.idv_inr,
+            "start_date": policy.start_date,
+            "end_date": policy.end_date,
+            "zero_dep_addon": bool(policy.zero_dep_addon),
+            "ncb_percent": policy.ncb_percent,
+            "base_od_premium_inr": policy.base_od_premium_inr,
+            "first_registration_date": policy.first_registration_date,
+        },
+        "claim_type": claim_type,
+        "incident_date": incident_date,
+        "reported_at": reported_at,
+        "network_garage": bool(g.network) if g else False,
+        "documents_submitted": list(documents_submitted or []),
+        "declarations": declarations or {},
+        "description": description or "",
+        "lines": [
+            {
+                "item": getattr(l, "item", None) if not isinstance(l, dict) else l.get("item"),
+                "part_type": getattr(l, "part_type", None) if not isinstance(l, dict) else l.get("part_type"),
+                "amount_inr": int(
+                    (getattr(l, "amount_inr", 0) if not isinstance(l, dict) else l.get("amount_inr")) or 0
+                ),
+            }
+            for l in (lines or [])
+        ],
+        "other_claims": [
+            {"claim_id": o.claim_id, "incident_date": o.incident_date, "status": o.status}
+            for o in others
+        ],
+        "approved_this_year": approved_this_year,
+        "paid_this_year_inr": paid_this_year,
+        "remaining_idv_inr": max(0, idv - paid_this_year),
+    }
+
+
 def claim_facts(db, claim):
     p = db.query(Policy).filter(Policy.id == claim.policy_id).first()
-    g = db.query(Garage).filter(Garage.garage_id == claim.garage_id).first()
-    lines = get_estimate_lines(db, claim.id)
-    return {
-        "claim_type": claim.claim_type,
-        "incident_date": claim.incident_date,
-        "reported_at": claim.reported_at,
-        "network_garage": bool(g.network) if g else False,
-        "idv_inr": p.idv_inr if p else None,
-        "ncb_percent": p.ncb_percent if p else None,
-        "zero_dep_addon": bool(p.zero_dep_addon) if p else False,
-        "start_date": p.start_date if p else None,
-        "end_date": p.end_date if p else None,
-        "gross_estimate_inr": sum(l["amount_inr"] for l in lines),
-        "documents_submitted": get_documents(db, claim.id),
-        "declarations": {
+    return build_facts(
+        db,
+        p,
+        claim.claim_type,
+        claim.incident_date,
+        claim.reported_at,
+        claim.garage_id,
+        {
             "driver_had_valid_licence": bool(claim.driver_had_valid_licence),
             "alcohol_involved": bool(claim.alcohol_involved),
             "commercial_use": bool(claim.commercial_use),
             "cause": claim.cause,
         },
-    }
+        get_documents(db, claim.id),
+        get_estimate_lines(db, claim.id),
+        claim_pk=claim.id,
+        claim_id=claim.claim_id,
+        description=claim.description,
+    )
 
 
 def calc_payout(db, claim):

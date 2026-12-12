@@ -51,5 +51,10 @@ class ActorOnly(BaseModel):
     reason: Optional[str] = None
 
 
+class DocumentAdd(BaseModel):
+    doc_code: str
+    actor: str = "customer"
+
+
 class SlaRequest(BaseModel):
     now: str

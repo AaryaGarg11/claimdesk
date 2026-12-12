@@ -49,8 +49,14 @@ def main():
     res = call("POST", "/api/claims", payload)
     print("filed:", res)
     assert res["claim_id"] == CLAIM_ID, "claim_id was not echoed"
-    assert res["estimated_payable_inr"] is None, "Level 1 must return a null payout, not 0"
+    assert isinstance(res["estimated_payable_inr"], int), "engine must return a payout estimate"
     assert "ACK" in res["notifications"], "ACK must be sent on every filing"
+    assert res["status"] in (
+        "DOCS_PENDING",
+        "MANUAL_REVIEW",
+        "FAST_TRACK_APPROVED",
+        "SENIOR_REVIEW",
+    ), "unexpected triage status"
 
     queue = call("GET", "/api/claims")
     ids = [c["claim_id"] for c in queue]
@@ -58,7 +64,7 @@ def main():
     print("queue contains %s (%d claims)" % (CLAIM_ID, len(ids)))
 
     detail = call("GET", "/api/claims/" + CLAIM_ID)
-    assert detail["status"] == "SUBMITTED"
+    assert detail["status"] == res["status"]
 
     # ops round trip: note + status change must be audited
     call(
@@ -74,7 +80,7 @@ def main():
     detail = call("GET", "/api/claims/" + CLAIM_ID)
     assert detail["status"] == "MANUAL_REVIEW"
     assert any(n["body"] == "Smoke test note" for n in detail["notes"])
-    assert detail["status_history"][-1]["from_status"] == "SUBMITTED"
+    assert detail["status_history"][-1]["from_status"] == res["status"]
 
     reset = call("POST", "/api/admin/reset", {})
     print("reset:", reset)
