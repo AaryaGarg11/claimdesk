@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
@@ -434,20 +435,14 @@ async def upload_document(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    """Real upload for a missing document. Saves the file, then re-triages."""
+    """Attach a real file to a document. If the document is not on the claim
+    yet, this counts as submitting it and re-runs triage."""
     c = services._claim_row(db, claim_id)
     if not c:
         raise HTTPException(status_code=404, detail="Claim not found")
     code = doc_code.strip().upper()
     if code not in engine.ALL_DOCS:
         raise HTTPException(status_code=400, detail="Unknown document: %s" % doc_code)
-    existing = (
-        db.query(ClaimDocument)
-        .filter(ClaimDocument.claim_id == c.id, ClaimDocument.doc_code == code)
-        .first()
-    )
-    if existing:
-        raise HTTPException(status_code=400, detail="%s is already on this claim." % code)
 
     original = file.filename or "upload"
     safe = "".join(ch for ch in original if ch.isalnum() or ch in "._-")[:80] or "upload"
@@ -458,12 +453,47 @@ async def upload_document(
         shutil.copyfileobj(file.file, out)
 
     now = timeutil.fmt(timeutil.now_naive())
+    existing = (
+        db.query(ClaimDocument)
+        .filter(ClaimDocument.claim_id == c.id, ClaimDocument.doc_code == code)
+        .first()
+    )
+    if existing:
+        # The document was already declared; this attaches the real file to it.
+        existing.file_name = safe
+        existing.submitted_at = now
+        existing.added_by = actor
+        services.audit(db, c.id, actor, "DOCUMENT_FILE_ATTACHED",
+                       {"doc_code": code, "file_name": safe}, now)
+        db.commit()
+        return services.get_claim(db, c.claim_id)
+
     db.add(ClaimDocument(claim_id=c.id, doc_code=code, file_name=safe,
                          submitted_at=now, added_by=actor))
     db.flush()
     _retriage(db, c, actor, now, "document uploaded: %s (%s)" % (code, safe))
     db.commit()
     return services.get_claim(db, c.claim_id)
+
+
+@app.get("/api/claims/{claim_id}/documents/{doc_code}/file")
+def get_document_file(claim_id: str, doc_code: str, db: Session = Depends(get_db)):
+    """Serves an uploaded document. Ops uses this to view photos."""
+    c = services._claim_row(db, claim_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    doc = (
+        db.query(ClaimDocument)
+        .filter(ClaimDocument.claim_id == c.id, ClaimDocument.doc_code == doc_code.upper())
+        .first()
+    )
+    if not doc or not doc.file_name:
+        raise HTTPException(status_code=404, detail="No file for that document.")
+    path = UPLOAD_DIR / ("%s_%s%s" % (c.claim_id.replace("/", "-"), doc.doc_code,
+                                      Path(doc.file_name).suffix))
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File missing on disk.")
+    return FileResponse(path, filename=doc.file_name)
 
 
 @app.get("/api/claims/{claim_id}/outbox")

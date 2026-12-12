@@ -21,6 +21,7 @@ Facts shape
 }
 """
 
+import re
 from datetime import date, datetime
 
 STATUSES = [
@@ -138,25 +139,31 @@ CONFLICT_TERMS = {
                    "engine seized", "wear and tear"),
 }
 
+_WORD_RE = {key: [re.compile(r"\b" + re.escape(term) + r"\b", re.IGNORECASE) for term in terms]
+            for key, terms in CONFLICT_TERMS.items()}
+
 
 def declaration_conflict(declarations, description):
     """Declarations are the source of truth. If the customer's own words point
-    the other way, ops should look. Returns the conflicting topic or None."""
+    the other way, ops should look. Returns the conflicting topic or None.
+
+    Terms are matched as whole words only, so "isolated" does not trip "ola".
+    """
     text = (description or "").lower()
     if not text:
         return None
-    for word in CONFLICT_TERMS["alcohol_involved"]:
-        if word in text and not declarations.get("alcohol_involved"):
+    for pattern in _WORD_RE["alcohol_involved"]:
+        if pattern.search(text) and not declarations.get("alcohol_involved"):
             return "alcohol_involved"
-    for word in CONFLICT_TERMS["commercial_use"]:
-        if word in text and not declarations.get("commercial_use"):
+    for pattern in _WORD_RE["commercial_use"]:
+        if pattern.search(text) and not declarations.get("commercial_use"):
             return "commercial_use"
-    for word in CONFLICT_TERMS["licence"]:
-        if word in text and declarations.get("driver_had_valid_licence", True):
+    for pattern in _WORD_RE["licence"]:
+        if pattern.search(text) and declarations.get("driver_had_valid_licence", True):
             return "licence"
     cause = str(declarations.get("cause") or "").lower()
-    for word in CONFLICT_TERMS["mechanical"]:
-        if word in text and cause not in ("mechanical_breakdown", "electrical_breakdown", "wear_and_tear"):
+    for pattern in _WORD_RE["mechanical"]:
+        if pattern.search(text) and cause not in ("mechanical_breakdown", "electrical_breakdown", "wear_and_tear"):
             return "cause"
     return None
 
@@ -198,6 +205,8 @@ class Decision:
 
 
 def _payout(facts, months, zero_dep_active):
+    """The payout rule rounds once, at the end: sum the discounted lines,
+    subtract the deductible, clamp, then round to the nearest rupee."""
     policy = facts.get("policy") or {}
     idv = policy.get("idv_inr") or 0
     remaining = facts.get("remaining_idv_inr")
@@ -206,7 +215,7 @@ def _payout(facts, months, zero_dep_active):
     claim_type = facts.get("claim_type")
 
     if claim_type == "theft":
-        payable = max(0, min(remaining, idv - DEDUCTIBLE_INR))
+        payable = round_rupee(max(0, min(remaining, idv - DEDUCTIBLE_INR)))
         return payable, [
             {
                 "item": "Vehicle (IDV)",
@@ -218,24 +227,25 @@ def _payout(facts, months, zero_dep_active):
         ]
 
     lines = []
-    total_net = 0
+    total_net_exact = 0.0
     for line in facts.get("lines") or []:
         amount = int(line.get("amount_inr") or 0)
         rate = 0 if zero_dep_active else depreciation_rate(line.get("part_type"), months)
-        net = round_rupee(amount * (100 - rate) / 100.0)
-        total_net += net
+        net_exact = amount * (100 - rate) / 100.0
+        total_net_exact += net_exact
         lines.append(
             {
                 "item": line.get("item") or "",
                 "part_type": line.get("part_type") or "",
                 "amount_inr": amount,
                 "depreciation_rate_percent": rate,
-                "net_allowed_inr": net,
+                # display value; the total is computed from the exact sum
+                "net_allowed_inr": round_rupee(net_exact),
             }
         )
 
-    payable = total_net - DEDUCTIBLE_INR
-    payable = max(0, min(remaining, payable))
+    payable = total_net_exact - DEDUCTIBLE_INR
+    payable = round_rupee(max(0, min(remaining, payable)))
     return payable, lines
 
 
